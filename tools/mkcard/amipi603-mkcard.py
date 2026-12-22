@@ -32,8 +32,6 @@ SOFTCOMPOSITE_BLOCK = (';BEGIN AmiPi603 SoftComposite\n'
                        '  EndIf\n'
                        'EndIf\n'
                        ';END AmiPi603 SoftComposite\n')
-# S/Network-Startup: PiWiFi stays in the background and puts fixed TCP/IP values in when the link changes
-PIWIFI_WATCH = 'Run >NIL: SYS:Utilities/PiWiFi WATCH\n'
 DRIVERS = {
     'amigappc-sd.device': 'Kickstart/amigappc-sd.device',
     'AmigaPPCRTG.card': 'Libs/Picasso96/AmigaPPCRTG.card',
@@ -143,29 +141,22 @@ def install(system, artifacts, disc):
     layout.write_text(text, encoding='latin-1', newline='\n')
     config = find(kick, 'diskboot.config')
     text = config.read_text(encoding='latin-1')
-    # "device units flags": units 0 to 8 (the first Amiga partition, the FAT boot partition and up to 7 more
-    # type 0x76 partitions), flag 1 = mount hard disks. An older "1 1" entry only scanned unit 0.
-    entry = 'amigappc-sd.device 9 1'
-    lines = [entry if line.split()[:1] == ['amigappc-sd.device'] else line for line in text.splitlines()]
-    if entry not in lines:
-        lines.append(entry)
-    text = '\n'.join(lines) + '\n'
+    if 'amigappc-sd.device' not in text:
+        text = text.rstrip() + '\namigappc-sd.device 1 1\n'
     config.write_text(text, encoding='latin-1', newline='\n')
     for name, destination in DRIVERS.items():
         parent, name_on_disk = destination.rsplit('/', 1)
         shutil.copyfile(artifacts / name, directory(system, parent) / name_on_disk)
-    # The updater, the monitor and the network tool, in release artifact sets from 0.2.6/0.2.7/0.3.1 on: in Utilities,
-    # each with the user's own icon of a system tool placed by Workbench, and left out on the desktop.
-    for tool, icon_of in (('AmiPi603Update', 'System/AmiUpdate/AmiUpdate.info'), ('PiMon', 'Utilities/ShowConfig.info'),
-                          ('PiWiFi', 'Prefs/Internet.info'),
-                          ('Install-Amelinium', None)):       # a script with the icon that comes with it
+    # The updater and the monitor, in release artifact sets from 0.2.6/0.2.7 on: in Utilities, each with the user's
+    # own icon of a system tool placed by Workbench, and left out on the desktop.
+    for tool, icon_of in (('AmiPi603Update', 'System/AmiUpdate/AmiUpdate.info'), ('PiMon', 'Utilities/ShowConfig.info')):
         if not (artifacts / tool).is_file():
             continue
         utilities = directory(system, 'Utilities')
         shutil.copyfile(artifacts / tool, utilities / tool)
-        icon = bytearray((find(system, icon_of) if icon_of else artifacts / (tool + '.info')).read_bytes())
+        icon = bytearray(find(system, icon_of).read_bytes())
         if len(icon) < 78 or icon[:2] != b'\xe3\x10':
-            raise ValueError('unsupported icon ' + (icon_of or tool))
+            raise ValueError('unsupported icon ' + icon_of)
         struct.pack_into('>II', icon, 58, 0x80000000, 0x80000000)  # NO_ICON_POSITION
         (utilities / (tool + '.info')).write_bytes(bytes(icon))
         backdrop = system / '.backdrop'
@@ -173,11 +164,6 @@ def install(system, artifacts, disc):
         if ':Utilities/' + tool not in lines:
             lines.append(':Utilities/' + tool)
         backdrop.write_text('\n'.join(lines) + '\n', encoding='latin-1', newline='\n')
-    if (artifacts / 'PiWiFi').is_file():
-        network = find(system, 'S/Network-Startup')
-        text = network.read_text(encoding='latin-1')
-        if 'PiWiFi WATCH' not in text:
-            network.write_text(text.rstrip('\n') + '\n\n' + PIWIFI_WATCH, encoding='latin-1', newline='\n')
     # SoftComposite, in release artifact sets from 0.2.7 on: compositing for SDL2 windows, started from S/User-Startup
     if (artifacts / 'SoftComposite').is_file():
         shutil.copyfile(artifacts / 'SoftComposite', directory(system, 'Libs/Picasso96') / 'SoftComposite')
@@ -336,9 +322,6 @@ def amiga_image(path, tree, ffs, live, install_mb):
     run(xdftool.main, ['open', 'part=DH0', '+', 'format', os4_install.VOLUME_NAME, 'DOS7'])
     for p in sorted(tree.iterdir()):
         run(xdftool.main, ['open', 'part=DH0', '+', 'write', str(p)])
-    # Workbench starts a script from its icon only with the script bit set (0x40; read, write, execute, delete stay allowed)
-    if (tree / 'Utilities' / 'Install-Amelinium').is_file():
-        run(xdftool.main, ['open', 'part=DH0', '+', 'protect', 'Utilities/Install-Amelinium', '0x40'])
     # Restore escaped host names; deepest first so parent paths are still the host names.
     escaped = sorted((p.relative_to(tree).as_posix() for p in tree.rglob('*') if amiga_name(p.name) != p.name),
                      key=lambda rel: -rel.count('/'))

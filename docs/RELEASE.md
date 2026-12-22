@@ -1,20 +1,5 @@
 # Release notes
 
-## 0.3.1 — Wi-Fi on the Raspberry Pi 5, PiWiFi and programs that update on their own (preview)
-
-- **Install-Amelinium.** A script (in Utilities, with an icon on the desktop of new cards) that downloads the Amelinium web browser from Aminet with the system's Python and unpacks its AmigaOS 4 programs into `SYS:Amelinium` (`TO=` for another drawer). The browser itself is not part of AmiPi603. AmiPi603Update lists and updates the script like the programs.
-- **The updater takes its list of programs from the release.** `AmiPi603.req` names each program, its version and where it is installed; AmiPi603Update 1.2 shows and installs what is listed there (up to 12), so a later release can add a program without a new updater.
-- **Programs are a part of their own.** The sources of AmiPi603Update, PiMon and PiWiFi are in `apps/`. Each program has its own version (`Version` shows it). AmiPi603Update 1.2 lists them with the installed version and the one on GitHub, ticks the newer ones and installs the ones you leave ticked ("Update ticked"; `PROGRAM <name>` or `APPS` from a Shell). No restart is needed. `Update-AmiPi603` takes `PART=DRIVERS` or `PART=APPS`.
-- **The parts say what they need.** `AmiPi603.req`, in the zip and as a file of the release, names the versions of the programs and the oldest firmware and drivers its programs, drivers and firmware work with. When the part you chose needs more than is installed, AmiPi603Update proposes to update that too.
-- **New: Wi-Fi on the Raspberry Pi 5.** The Pi 5 kernel brings up the Pi's own radio beside the cable: one AmigaOS interface, the cable first, the radio while the cable is away.
-- **Every Amiga disk of the card.** Each partition of type 0x76 on the SD card is an Amiga disk with its own RDB, not only the first: `amigappc-sd.device` 1.7 gives them as units 2 to 8. Thanks to dcutugno for the changes (pull requests #6 and #7).
-- **Faster memory allocation.** The firmware keeps the two words of the Chip RAM header that AmigaOS reads at every allocation. On the Pi 5 an `AllocVec`/`FreeVec` pair of 64 bytes went from about 8.5 µs to 3.4 µs.
-- **New: PiWiFi** (`SYS:Utilities/PiWiFi`): the Wi-Fi networks in reach, join and forget, and DHCP or fixed TCP/IP values for the cable and for Wi-Fi. Fixed values are applied at once; DHCP is done at the start of the system. Card Maker puts it on new cards, with an icon on the desktop.
-- **Updating.** Firmware, drivers and programs changed. From 0.2.6 or later: AmiPi603Update, *Update firmware* and *Update drivers*, then a restart; the new AmiPi603Update, PiWiFi and `Install-Amelinium` come with the drivers. A card made before 0.3.0 has no Pi 5 kernel: make a new card for a Pi 5.
-- **Limits:** Wi-Fi on the Pi 5 needs the network name and passphrase once, in PiWiFi; DHCP on a newly joined network is done at the next start. Install-Amelinium needs the network; the browser needs AmiSSL for HTTPS pages.
-- **Tested** on an Amiga 1200 (PAL build) with a Raspberry Pi 5 started over the network: Workbench, the wired network with the Wi-Fi code in the kernel, the PiWiFi window and its network list, a start from a card with one Amiga disk with the new firmware and the SD driver of 0.3.0, Install-Amelinium from its icon (Amelinium 2.0.4), AmiPi603Update 1.2 with the program table.
-- **Not yet tested** with this release: joining a Wi-Fi network on the Pi 5 with a passphrase and the hand-over from the cable; the Raspberry Pi 4 and Compute Module 4 kernel; `amigappc-sd.device` 1.7 on hardware and a card with more than one type 0x76 partition; a new card from Card Maker 0.3.1; the NTSC build.
-
 ## 0.3.0 — Raspberry Pi 5 and Card Maker (preview)
 
 - **New: Raspberry Pi 5.** The release has two kernels: `AmiPi603.img` for the Pi 4 and Compute Module 4, `AmiPi603-pi5.img` for the Pi 5. Card Maker writes both and a `config.txt` with `[pi4]` and `[pi5]` sections, so one card starts on either Pi. The Pi 5 boots from the SD card with `os_check=0` and uses its own device trees, fetched and checked like the Pi 4 files.

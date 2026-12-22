@@ -76,9 +76,7 @@
  * address in the buffer that had no translation. */
 enum { PORT_COMMAND, PORT_LBA, PORT_COUNT, PORT_BUFFER, PORT_CAPACITY, PORT_ID, PORT_TRACE, PORT_MAX, PORT_FAULT,
        PORT_CAPS, PORT_REQUEST_ID, PORT_STATE, PORT_DONE_ID, PORT_RESULT, PORT_IRQ, PORT_RETIRE, PORT_EPOCH, PORT_WAIT,
-       PORT_BOOT /* sectors of the card's FAT boot partition, 0 on firmware without it */,
-       PORT_SLICES /* number of further type 0x76 partitions (CAPS bit 4), then the sectors of each at PORT_SLICE0 + n */,
-       PORT_SLICE0 };
+       PORT_BOOT /* sectors of the card's FAT boot partition, 0 on firmware without it */ };
 
 enum { ASYNC_READ = 0x101, ASYNC_WRITE, ASYNC_COLLECT };
 enum { STATE_IDLE, STATE_PREPARING, STATE_QUEUED, STATE_RUNNING, STATE_DONE, STATE_COLLECTED, STATE_CLOSED };
@@ -86,8 +84,6 @@ enum { PORT_ACCEPTED = 8, PORT_BUSY = 9 };
 enum { PORT_OK, PORT_ABSENT, PORT_RANGE, PORT_IO, PORT_RETRY };
 enum { PORT_MAGIC = 0x41505344, PORT_BATCH = 8 };
 #endif
-
-enum { SD_SLICES = 7, DISK_SHIFT = 16 }; /* further disk n (1..7): n << 16 in the command, sectors count from its start */
 
 /* 32 concurrent preparations/requests; exhaustion fails before admission.
  * Grow this resident pool if real callers need more; no allocation in the worker. */
@@ -108,7 +104,7 @@ struct sd_work {
 
 struct sd_base {
     struct Device device;
-    struct Unit unit, boot_unit, slice_unit[SD_SLICES]; /* units 0, 1 and 2..8 */
+    struct Unit unit, boot_unit;
     struct ExecIFace *exec;
     BPTR segment;
     struct SignalSemaphore lock;
@@ -152,17 +148,11 @@ static uint32_t boot_sectors(void)
 {
     return 0;
 }
-static uint32_t slice_sectors(uint32_t slice)
-{
-    (void)slice;
-    return 0;
-}
 
-static enum sd_result media_io(struct sd_base *base, uint32_t disk, uint32_t lba, uint8_t *data,
+static enum sd_result media_io(struct sd_base *base, uint32_t lba, uint8_t *data,
                                uint32_t count, int write, uint32_t *completed)
 {
     uint32_t sectors, actual = 0;
-    (void)disk;
     *completed = 0;
     enum sd_result result = sd_capacity(&base->link, &sectors);
     if (write)
@@ -183,14 +173,6 @@ static enum sd_result media_capacity(struct sd_base *base, uint32_t *sectors)
 static uint32_t boot_sectors(void)
 {
     return SD_PORT_READ(PORT_BOOT);
-}
-/* Sectors of the further 0x76 partition n (0-based), 0 if there is none or the firmware does not know them */
-static uint32_t slice_sectors(uint32_t slice)
-{
-    if ((SD_PORT_READ(PORT_CAPS) & 0xffffff10u) != 0x53440110u || slice >= SD_SLICES
-        || slice >= SD_PORT_READ(PORT_SLICES))
-        return 0;
-    return SD_PORT_READ(PORT_SLICE0 + slice);
 }
 
 /* One resident buffer, used only under the sync semaphore or by the sole worker.
@@ -225,13 +207,13 @@ static int retry_buffer(struct sd_base *b, uint8_t *data, uint32_t bytes, int wr
     return 0;
 }
 
-static enum sd_result async_io(struct sd_base *, uint32_t, uint32_t, uint8_t *, uint32_t, int, uint32_t *);
+static enum sd_result async_io(struct sd_base *, uint32_t, uint8_t *, uint32_t, int, uint32_t *);
 
-static enum sd_result media_io(struct sd_base *base, uint32_t disk, uint32_t lba, uint8_t *data,
+static enum sd_result media_io(struct sd_base *base, uint32_t lba, uint8_t *data,
                                uint32_t count, int write, uint32_t *completed)
 {
     if (base->async)
-        return async_io(base, disk, lba, data, count, write, completed);
+        return async_io(base, lba, data, count, write, completed);
     uint32_t batch = port_batch();
     *completed = 0;
     if (batch > base->bounce_sectors) batch = base->bounce_sectors;
@@ -256,7 +238,7 @@ static enum sd_result media_io(struct sd_base *base, uint32_t disk, uint32_t lba
             SD_PORT_WRITE(PORT_LBA, lba);
             SD_PORT_WRITE(PORT_COUNT, n);
             SD_PORT_WRITE(PORT_BUFFER, (uint32_t)(uintptr_t)buffer);
-            SD_PORT_WRITE(PORT_COMMAND, disk << DISK_SHIFT | (write ? 2 : 1));
+            SD_PORT_WRITE(PORT_COMMAND, write ? 2 : 1);
             status = SD_PORT_READ(PORT_COMMAND);
             if (status == PORT_RETRY) {
                 retry_buffer(base, data, n * SD_SECTOR, write, &buffer, &at, &last_page);
@@ -322,7 +304,7 @@ static uint32 vblank_interrupt(struct ExceptionContext *context, struct ExecBase
     return 0;
 }
 
-static enum sd_result async_io(struct sd_base *b, uint32_t disk, uint32_t lba, uint8_t *data,
+static enum sd_result async_io(struct sd_base *b, uint32_t lba, uint8_t *data,
                                uint32_t count, int write, uint32_t *completed)
 {
     struct ExecIFace *exec = b->exec;
@@ -353,7 +335,7 @@ static enum sd_result async_io(struct sd_base *b, uint32_t disk, uint32_t lba, u
             SD_PORT_WRITE(PORT_BUFFER, (uint32_t)(uintptr_t)buffer);
             SD_PORT_WRITE(PORT_REQUEST_ID, id);
             port_barrier();
-            SD_PORT_WRITE(PORT_COMMAND, disk << DISK_SHIFT | (write ? ASYNC_WRITE : ASYNC_READ));
+            SD_PORT_WRITE(PORT_COMMAND, write ? ASYNC_WRITE : ASYNC_READ);
             port_barrier();
             status = SD_PORT_READ(PORT_COMMAND);
             if (status == PORT_RETRY) {
@@ -482,8 +464,8 @@ static struct sd_base *init(struct sd_base *base, BPTR segment, struct ExecIFace
     lib->lib_Node.ln_Name = (STRPTR)DEVICE_NAME;
     lib->lib_Flags = LIBF_CHANGED | LIBF_SUMUSED;
     lib->lib_Version = 1;
-    lib->lib_Revision = 7;
-    lib->lib_IdString = (STRPTR)DEVICE_NAME " 1.7";
+    lib->lib_Revision = 6;
+    lib->lib_IdString = (STRPTR)DEVICE_NAME " 1.6";
     base->sense_key = 0;
     base->sense_asc = 0;
     for (int i = 0; i < 4; ++i)
@@ -534,13 +516,12 @@ static void open_unit(struct DeviceManagerInterface *self, struct IORequest *io,
 #endif
 #endif
     /* mn_Length is not checked: callers commonly leave it unset. */
-    /* 0: the first Amiga partition of the card, 1: its FAT boot partition, 2..8: the further 0x76 partitions */
-    if (unit > 1 + SD_SLICES || (unit == 1 && !boot_sectors()) || (unit > 1 && !slice_sectors(unit - 2)))
+    if (unit > 1 || (unit == 1 && !boot_sectors()))
         return;
     base->device.dd_Library.lib_OpenCnt++;
     base->device.dd_Library.lib_Flags &= ~LIBF_DELEXP;
     io->io_Device = &base->device;
-    io->io_Unit = unit > 1 ? &base->slice_unit[unit - 2] : unit ? &base->boot_unit : &base->unit;
+    io->io_Unit = unit ? &base->boot_unit : &base->unit;
     io->io_Error = 0;
 }
 
@@ -580,65 +561,17 @@ static APTR close_unit(struct DeviceManagerInterface *self, struct IORequest *io
 /* Unit 1: the FAT boot partition (the Pi's firmware files), sectors with bit 31 set on the port */
 #define BOOT_SECTOR 0x80000000u
 
-/* Which further 0x76 partition (0-based) a request is for, -1 for the other units */
-static int unit_slice(struct sd_base *base, struct IORequest *io)
-{
-    const struct Unit *u = (const struct Unit *)io->io_Unit;
-    return u >= base->slice_unit && u < base->slice_unit + SD_SLICES ? (int)(u - base->slice_unit) : -1;
-}
-
 /* The size of the unit a request is for, and the first port sector of that unit */
 static enum sd_result unit_capacity(struct sd_base *base, struct IORequest *io, uint32_t *sectors)
 {
-    const int slice = unit_slice(base, io);
-    if (slice >= 0)
-        *sectors = slice_sectors(slice);
-    else if (io->io_Unit != &base->boot_unit)
+    if (io->io_Unit != &base->boot_unit)
         return media_capacity(base, sectors);
-    else
-        *sectors = boot_sectors();
+    *sectors = boot_sectors();
     return *sectors ? SD_OK : SD_ABSENT;
 }
 static uint32_t unit_first(struct sd_base *base, struct IORequest *io)
 {
     return io->io_Unit == &base->boot_unit ? BOOT_SECTOR : 0;
-}
-/* The further disk the port is to address, 0 for units 0 and 1 */
-static uint32_t unit_disk(struct sd_base *base, struct IORequest *io)
-{
-    return (uint32_t)(unit_slice(base, io) + 1);
-}
-
-/* diskboot stops looking for units after a disk whose RigidDiskBlock says it is the last one (RDBFF_LAST,
- * RDBFF_LASTTID). Partitioning tools set that on every 0x76 partition they see alone, so hide it from the reader
- * where another 0x76 unit follows, and keep the block checksum right. The card is not written. */
-enum { RDB_LIMIT = 16, RDB_LAST_BITS = 0x01 | 0x04 };
-
-static uint32_t be32_at(const uint8_t *p)
-{
-    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
-}
-
-static void hide_last_disk(struct sd_base *base, struct IORequest *io, uint32_t lba, uint8_t *data, uint32_t count)
-{
-    const int slice = unit_slice(base, io);
-    if (lba >= RDB_LIMIT || (slice < 0 && io->io_Unit != &base->unit) || !slice_sectors((uint32_t)(slice + 1)))
-        return;
-    if (count > RDB_LIMIT - lba)
-        count = RDB_LIMIT - lba;
-    for (; count; --count, data += SD_SECTOR) {
-        const uint32_t longs = be32_at(data + 4);
-        uint32_t sum = 0;
-        if (be32_at(data) != 0x5244534bu /* RDSK */ || longs < 6 || longs > SD_SECTOR / 4 || !(data[23] & RDB_LAST_BITS))
-            continue;
-        for (uint32_t i = 0; i < longs; ++i)
-            sum += be32_at(data + 4 * i);
-        if (sum)
-            continue;
-        sum = be32_at(data + 8) + (data[23] & RDB_LAST_BITS);
-        data[23] &= (uint8_t)~RDB_LAST_BITS;
-        data[8] = sum >> 24; data[9] = sum >> 16; data[10] = sum >> 8; data[11] = sum;
-    }
 }
 
 static int exec_error(enum sd_result result)
@@ -811,10 +744,8 @@ static int scsi(struct sd_base *base, struct IOStdReq *io, int prepare)
             return scsi_error(base, c, 5, 0x21);
         if (c->scsi_Length < count * SD_SECTOR || (count && !out))
             return scsi_error(base, c, 5, 0x24);
-        result = media_io(base, unit_disk(base, (struct IORequest *)io), unit_first(base, (struct IORequest *)io) | lba, out, count, cmd[0] == 0x2a, &completed);
+        result = media_io(base, unit_first(base, (struct IORequest *)io) | lba, out, count, cmd[0] == 0x2a, &completed);
         c->scsi_Actual = completed * SD_SECTOR;
-        if (cmd[0] == 0x28)
-            hide_last_disk(base, (struct IORequest *)io, lba, out, completed);
         if (result == SD_ABSENT)
             return scsi_error(base, c, 2, 0x3a);
         if (result == SD_RANGE)
@@ -941,10 +872,8 @@ static int dispatch(struct sd_base *base, struct IOStdReq *io, int prepare)
 #endif
     if (prepare) return 0;
     uint32_t completed;
-    result = media_io(base, unit_disk(base, (struct IORequest *)io), unit_first(base, (struct IORequest *)io) | (uint32_t)(offset / SD_SECTOR), io->io_Data, count, write, &completed);
+    result = media_io(base, unit_first(base, (struct IORequest *)io) | (uint32_t)(offset / SD_SECTOR), io->io_Data, count, write, &completed);
     io->io_Actual = completed * SD_SECTOR;
-    if (!write)
-        hide_last_disk(base, (struct IORequest *)io, (uint32_t)(offset / SD_SECTOR), io->io_Data, completed);
     return exec_error(result);
 }
 
@@ -1197,7 +1126,7 @@ static void begin_io(struct DeviceManagerInterface *self, struct IORequest *req)
         SD_PORT_WRITE(PORT_TRACE, (uint32_t)(uintptr_t)port->mp_SigTask);
 traced:;
 #endif
-    if (req->io_Unit != &base->unit && req->io_Unit != &base->boot_unit && unit_slice(base, req) < 0) {
+    if (req->io_Unit != &base->unit && req->io_Unit != &base->boot_unit) {
         io->io_Actual = 0;
         req->io_Error = IOERR_OPENFAIL;
     } else if (req->io_Command == TD_ADDCHANGEINT) {
@@ -1272,7 +1201,7 @@ const struct Resident resident = {
     /* RTF_COLDSTART, priority 10: as a module of the OS4 Kickstart the device
      * has to be there before diskboot looks for partitions. */
     RTF_NATIVE | RTF_AUTOINIT | RTF_COLDSTART, 1, NT_DEVICE, 10, (STRPTR)DEVICE_NAME,
-    (STRPTR)DEVICE_NAME " 1.7", (APTR)create
+    (STRPTR)DEVICE_NAME " 1.6", (APTR)create
 };
 
 int _start(void) { return 20; } /* Accidental execution from Shell. */

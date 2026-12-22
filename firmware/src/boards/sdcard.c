@@ -21,7 +21,7 @@
         0x18  write: a number for the console (the driver reports the commands it gets, the first 200 are shown)
         0x1c  read: maximum sectors per command
         0x20  read: first missing guest address after ST_RETRY, otherwise 0
-        0x24  CAPS: 0x53440100 | ASYNC_PIO (1) | COMPLETION_IRQ (2) | BOOT (4) | DISK_IN_COMMAND (16)
+        0x24  CAPS: 0x53440100 | ASYNC_PIO (1) | COMPLETION_IRQ (2)
         0x28  REQUEST_ID: nonzero 31-bit ID; frozen until retirement
         0x2c  STATE: IDLE=0 PREPARING=1 QUEUED=2 RUNNING=3 DONE=4 COLLECTED=5 CLOSED=6
         0x30  DONE_ID; 0x34 RESULT: retained terminal record, independent of submission status
@@ -31,17 +31,12 @@
         0x44  WAIT: read only, the STATE after up to SD_WAIT_US (600 us) spent here waiting for QUEUED/RUNNING to end
         0x48  PPC_SD_BOOT: read only, sectors of the first FAT partition of the card (0: none). A first sector with
               bit 31 set is in that partition instead of the drive; CAPS bit 2 says so.
-        0x4c  PPC_SD_SLICES: read only, number (0..7) of further type 0x76 partitions after the first. 0x50 + 4 * (n - 1)
-              gives the sectors of disk n. Commands 1, 2, 0x101 and 0x102 take the disk n in bits 16-31 (0: the drive
-              and the boot partition); the first sector then counts from the start of that disk, all 32 bits of it, as
-              in the units of brcm-sdhc.device. CAPS bit 4 says so.
 
     Commands 0x101/0x102 submit a read/write (status 8 accepted, 9 busy); 0x103 collects a successful read.
     SD_ASYNC=0 preserves the old port, including zero reads of the new registers.
 
     The drive is the first primary partition of type 0x76 of the card, the same thing brcm-emmc.device shows as
     its unit 1: a whole Amiga disk with its own RDB. Whole-card export without an MBR is opt-in.
-    With PPC_SD_SLICES each further such partition is a drive of its own (own RDB), like the units of brcm-sdhc.device.
     With PPC_SD_BOOT the first FAT partition (the boot files of the Pi) is a second slice, see 0x48.
 
     The controller is the second SDHCI of the BCM2711 (EMMC2), polled, one command at a time.
@@ -99,9 +94,6 @@ enum { ST_OK, ST_ABSENT, ST_RANGE, ST_IO, ST_RETRY, ST_TIMEOUT, ST_CARD, ST_PROT
 #ifndef PPC_SD_BOOT
 #define PPC_SD_BOOT 0
 #endif
-#ifndef PPC_SD_SLICES
-#define PPC_SD_SLICES 1
-#endif
 #ifndef SD_ASYNC
 #define SD_ASYNC 1
 #endif
@@ -142,10 +134,6 @@ static uint8_t bounce[SD_MAX_SECTORS * 512];
 static uint8_t scratch[512];                  /* CMD6/MBR must never overwrite a staged write */
 static uint32_t published_size, published_lba;
 static uint32_t boot_start, boot_size, published_boot;   /* PPC_SD_BOOT: the FAT partition */
-#define SD_SLICES 7                                      /* PPC_SD_SLICES: the 0x76 partitions after the first */
-#define SD_OP(command) ((command) & 0xffffu)
-#define SD_DISK(command) ((command) >> 16)
-static uint32_t slice_start[SD_SLICES], slice_size[SD_SLICES], published_slice[SD_SLICES], published_slices;
 
 /* Fixed version-1 ABI. One retained slot; no guest pointer may cross QUEUED. */
 enum { IDLE, PREPARING, QUEUED, RUNNING, DONE, COLLECTED, CLOSED };
@@ -154,7 +142,7 @@ enum { IDLE, PREPARING, QUEUED, RUNNING, DONE, COLLECTED, CLOSED };
 #endif
 static uint32_t sd_state, worker_ready, init_ready, async_used, sd_irq, epoch = 1;
 static uint32_t request_id, done_id, result, last_id;
-static struct { uint32_t disk, lba, count, id, epoch; int write; } batch;
+static struct { uint32_t lba, count, id, epoch; int write; } batch;
 static uint8_t sd_copy_lock;
 void BPPCSDIRQ(void);                          /* recomputes current cause under board_lock */
 void BPPCSDClearLocked(void);                  /* SDResume already holds board_lock */
@@ -605,7 +593,6 @@ static uint32_t le32(const uint8_t *p) { return p[0] | (p[1] << 8) | (p[2] << 16
 static int card_init_once(void)
 {
     uint32_t ocr = 0, card_sectors, r1, r2, r3, start = 0, sectors = 0;
-    uint32_t more_start[SD_SLICES] = { 0 }, more_size[SD_SLICES] = { 0 }, more = 0;
     uint64_t capacity;
 
     if (gate() & SD_DENIED) return failure(ST_IO);
@@ -710,18 +697,10 @@ static int card_init_once(void)
         return 0;
     if (scratch[510] == 0x55 && scratch[511] == 0xaa)
     {
-        for (const uint8_t *p = scratch + 0x1be; p < scratch + 0x1fe; p += 16)
-            if (p[4] == 0x76 && le32(p + 12) && le32(p + 8) < card_sectors && le32(p + 12) <= card_sectors - le32(p + 8)) {
-                if (!sectors) {
-                    start = le32(p + 8);
-                    sectors = le32(p + 12);
-                }
-#if PPC_SD_SLICES
-                else if (more < SD_SLICES) {
-                    more_start[more] = le32(p + 8);
-                    more_size[more++] = le32(p + 12);
-                }
-#endif
+        for (const uint8_t *p = scratch + 0x1be; p < scratch + 0x1fe && !sectors; p += 16)
+            if (p[4] == 0x76 && le32(p + 8) < card_sectors && le32(p + 12) <= card_sectors - le32(p + 8)) {
+                start = le32(p + 8);
+                sectors = le32(p + 12);
             }
 #if PPC_SD_BOOT
         boot_start = boot_size = 0;
@@ -735,29 +714,16 @@ static int card_init_once(void)
     }
     else if (whole_card)
         sectors = card_sectors;
-    if (drive_size && (drive_start != start || drive_size != sectors || published_slices != more)) {
+    if (drive_size && (drive_start != start || drive_size != sectors)) {
         phase = "slice-changed";
         return failure(ST_CARD);
     }
-    for (uint32_t i = 0; drive_size && i < more; i++)
-        if (slice_start[i] != more_start[i] || slice_size[i] != more_size[i]) {
-            phase = "slice-changed";
-            return failure(ST_CARD);
-        }
     drive_start = start;
     drive_size = sectors;
-    for (uint32_t i = 0; i < SD_SLICES; i++) {
-        slice_start[i] = more_start[i];
-        slice_size[i] = more_size[i];
-        __atomic_store_n(&published_slice[i], more_size[i], __ATOMIC_RELEASE);
-    }
-    __atomic_store_n(&published_slices, more, __ATOMIC_RELEASE);
     __atomic_store_n(&published_size, sectors, __ATOMIC_RELEASE);
     __atomic_store_n(&published_boot, boot_size, __ATOMIC_RELEASE);
     kprintf("[SD] card of %d MB, %s; drive for the PPC: start %d, sectors %d\n", card_sectors >> 11,
             block_addressed ? "block addressed" : "byte addressed", drive_start, drive_size);
-    for (uint32_t i = 0; i < more; i++)
-        kprintf("[SD] drive %d for the PPC: start %d, sectors %d\n", i + 1, slice_start[i], slice_size[i]);
     if (boot_size) kprintf("[SD] boot partition for the PPC: start %d, sectors %d\n", boot_start, boot_size);
     return drive_size != 0;
 }
@@ -827,11 +793,6 @@ void SDReset(void)
     drive_start = drive_size = rca = io_error = 0;
     boot_start = boot_size = 0;
     __atomic_store_n(&published_boot, 0, __ATOMIC_RELEASE);
-    for (uint32_t i = 0; i < SD_SLICES; i++) {
-        slice_start[i] = slice_size[i] = 0;
-        __atomic_store_n(&published_slice[i], 0, __ATOMIC_RELEASE);
-    }
-    __atomic_store_n(&published_slices, 0, __ATOMIC_RELEASE);
     reg_lba = reg_count = reg_buffer = retry_address = 0;
     __atomic_store_n(&published_lba, 0, __ATOMIC_RELEASE);
     status = ST_ABSENT;
@@ -1032,27 +993,12 @@ static void copy_pages(uint32_t address, uint32_t count, int write, uint8_t **pa
     }
 }
 
-/* PPC_SD_SLICES: how many further drives the card has, and the size of each (0 when none, or without the feature) */
-static uint32_t slices_count(void)
-{
-    return PPC_SD_SLICES ? __atomic_load_n(&published_slices, __ATOMIC_ACQUIRE) : 0;
-}
-static uint32_t slice_sectors(uint32_t i)
-{
-    return PPC_SD_SLICES && i < SD_SLICES ? __atomic_load_n(&published_slice[i], __ATOMIC_ACQUIRE) : 0;
-}
-
-/* The sectors of the card for a guest request: a further disk, or the drive, or with bit 31 the boot partition.
-   0: outside of it. */
-static int card_sector(uint32_t disk, uint32_t lba, uint32_t count, uint32_t *first)
+/* The sectors of the card for a guest request: the drive, or with bit 31 the boot partition. 0: outside both. */
+static int card_sector(uint32_t lba, uint32_t count, uint32_t *first)
 {
     uint32_t start = drive_start, size = drive_size;
-    if (disk) {
-        if (!PPC_SD_SLICES || disk > published_slices) return 0;
-        start = slice_start[disk - 1]; size = slice_size[disk - 1];
-    }
 #if PPC_SD_BOOT
-    else if (lba & 0x80000000u) { start = boot_start; size = boot_size; lba &= 0x7fffffffu; }
+    if (lba & 0x80000000u) { start = boot_start; size = boot_size; lba &= 0x7fffffffu; }
 #endif
     if (!size || lba >= size || count > size - lba) return 0;
     *first = start + lba;
@@ -1060,15 +1006,9 @@ static int card_sector(uint32_t disk, uint32_t lba, uint32_t count, uint32_t *fi
 }
 
 /* The same check against what was published to the other cores (0: not known yet, the controller owner decides) */
-static int published_range(uint32_t disk, uint32_t lba, uint32_t count)
+static int published_range(uint32_t lba, uint32_t count)
 {
     uint32_t size = __atomic_load_n(&published_size, __ATOMIC_ACQUIRE);
-    if (disk) {
-        if (!PPC_SD_SLICES || disk > SD_SLICES) return 0;
-        if (!size) return 1;
-        size = slice_sectors(disk - 1);
-        return size && lba < size && count <= size - lba;
-    }
 #if PPC_SD_BOOT
     if (lba & 0x80000000u) {
         if (!size) return 1;
@@ -1081,15 +1021,15 @@ static int published_range(uint32_t disk, uint32_t lba, uint32_t count)
 }
 
 /* Single controller owner, synchronous caller or core 1. No guest addresses here. */
-static uint32_t execute(uint32_t disk, uint32_t lba, uint32_t count, int write)
+static uint32_t execute(uint32_t lba, uint32_t count, int write)
 {
     uint32_t first;
     if (latched) return io_error ? io_error : ST_IO;
     if (!tried) { io_error = 0; card_init(); }
     if (!drive_size) return io_error ? io_error : ST_ABSENT;
-    if (!card_sector(disk, lba, count, &first)) return ST_RANGE;
+    if (!card_sector(lba, count, &first)) return ST_RANGE;
 #ifdef PPC_SD_BOOT_RO
-    if (write && !disk && (lba & 0x80000000u)) return ST_RANGE;     /* test builds: the boot partition stays untouched */
+    if (write && (lba & 0x80000000u)) return ST_RANGE;     /* test builds: the boot partition stays untouched */
 #endif
     if (pending && !recover()) return io_error ? io_error : ST_IO;
     io_error = 0;
@@ -1105,17 +1045,17 @@ static uint32_t execute(uint32_t disk, uint32_t lba, uint32_t count, int write)
     return gate() & SD_ABORT ? ST_IO : ST_OK;
 }
 
-static uint32_t run(uint32_t disk, int write)
+static uint32_t run(int write)
 {
     uint8_t *page[SD_PAGES];
     uint32_t r;
     if (latched) return io_error ? io_error : ST_IO;
     if (tried && !drive_size) return io_error ? io_error : ST_ABSENT;
-    if (drive_size && !card_sector(disk, reg_lba, reg_count, &r)) return ST_RANGE;
+    if (drive_size && !card_sector(reg_lba, reg_count, &r)) return ST_RANGE;
     r = preflight(reg_buffer, reg_count, write, page);
     if (r != ST_OK) return r;
     if (write) copy_pages(reg_buffer, reg_count, 1, page);
-    r = execute(disk, reg_lba, reg_count, write);
+    r = execute(reg_lba, reg_count, write);
     if (r == ST_OK && !write) copy_pages(reg_buffer, reg_count, 0, page);
     return r;
 }
@@ -1156,7 +1096,7 @@ int SDWorkerStep(void)
     }
     slot_unlock();
     PERF(async_time(3, queued_at); const uint64_t t0 = now_us();)
-    r = execute(batch.disk, batch.lba, batch.count, batch.write);
+    r = execute(batch.lba, batch.count, batch.write);
     PERF(async_time(4, t0);)
     PERF(if (r == ST_OK) {
         const int w = batch.write; const uint32_t t = now_us() - t0;
@@ -1214,7 +1154,7 @@ void SDWorker(void)
     }
 }
 
-static uint32_t submit(uint32_t disk, int write)
+static uint32_t submit(int write)
 {
     uint8_t *page[SD_PAGES];
     uint32_t r;
@@ -1231,13 +1171,13 @@ static uint32_t submit(uint32_t disk, int write)
     __atomic_fetch_or(&sd_gate, SD_USED | SD_BUSY | (write ? SD_WRITE : 0), __ATOMIC_ACQ_REL);
     __atomic_store_n(&async_used, 1, __ATOMIC_RELEASE);
     set_state(PREPARING);
-    batch.disk = disk; batch.lba = reg_lba; batch.count = reg_count; batch.id = request_id;
+    batch.lba = reg_lba; batch.count = reg_count; batch.id = request_id;
     batch.epoch = __atomic_load_n(&epoch, __ATOMIC_ACQUIRE); batch.write = write;
     retry_address = 0;
     slot_unlock();
     PERF(const uint64_t t1 = now_us();)
     r = batch.count > 0xffffffffu - batch.lba
-        || !published_range(batch.disk, batch.lba, batch.count)
+        || !published_range(batch.lba, batch.count)
         ? ST_RANGE : preflight(reg_buffer, batch.count, write, page);
     PERF(async_time(1, t1);)
     SD_TEST_POINT(2);                           /* preflight complete, no guest copy yet */
@@ -1339,15 +1279,15 @@ static uint32_t sd_port(uint32_t offset, int size, int write, uint32_t value)
                 PERF(const uint64_t t0 = now_us();)
 
                 retry_address = 0;
-                status = SD_OP(value) == 1 || SD_OP(value) == 2 ? run(SD_DISK(value), SD_OP(value) == 2) : ST_RANGE;
-                PERF(if (status == ST_OK) perf_hist[SD_OP(value) == 2][reg_count == 1 ? 0 : reg_count <= 8 ? 1
+                status = value == 1 || value == 2 ? run(value == 2) : ST_RANGE;
+                PERF(if (status == ST_OK) perf_hist[value == 2][reg_count == 1 ? 0 : reg_count <= 8 ? 1
                      : reg_count <= 32 ? 2 : reg_count <= 128 ? 3 : 4]++;)
-                PERF(if (status == ST_OK) { const uint32_t t = now_us() - t0; const int w = SD_OP(value) == 2; perf_us[w][3] += t;
+                PERF(if (status == ST_OK) { const uint32_t t = now_us() - t0; const int w = value == 2; perf_us[w][3] += t;
                      perf_n[w]++; perf_sectors[w] += reg_count; if (t > perf_max[w]) perf_max[w] = t; })
                 /* The first ones and a sign of life now and then, on the console */
                 if (commands < 8 || !(commands & 0xfff) || (status != ST_OK && status != ST_RETRY))
                     kprintf("[SD] #%d %s sector %d count %d buffer %08x: status %d\n", commands,
-                            SD_OP(value) == 2 ? "write" : "read", reg_lba, reg_count, reg_buffer, status);
+                            value == 2 ? "write" : "read", reg_lba, reg_count, reg_buffer, status);
                 __atomic_add_fetch(&commands, 1, __ATOMIC_RELEASE);
             }
             return status;
@@ -1362,9 +1302,6 @@ static uint32_t sd_port(uint32_t offset, int size, int write, uint32_t value)
         case 0x20: return retry_address;
         case 0x18: return write ? guest_trace(value) : 0;
         case 0x48: return PPC_SD_BOOT ? __atomic_load_n(&published_boot, __ATOMIC_ACQUIRE) : 0;
-        case 0x4c: return slices_count();
-        case 0x50: case 0x54: case 0x58: case 0x5c: case 0x60: case 0x64: case 0x68:
-            return slice_sectors((offset - 0x50) >> 2);
     }
     return 0;
 }
@@ -1383,7 +1320,7 @@ static uint32_t legacy_port(uint32_t offset, int size, int write, uint32_t value
         if (state & SD_BUSY) return ST_BUSY;
     } while (!__atomic_compare_exchange_n(&sd_gate, &state,
              state | SD_BUSY | (write ? SD_USED : 0)
-                   | (write && (offset & 0xfc) == 0 && SD_OP(value) == 2 ? SD_WRITE : 0),
+                   | (write && (offset & 0xfc) == 0 && value == 2 ? SD_WRITE : 0),
              0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
     result = sd_port(offset, size, write, value);
     state = __atomic_fetch_and(&sd_gate, ~(SD_BUSY | SD_WRITE), __ATOMIC_ACQ_REL);
@@ -1413,9 +1350,9 @@ uint32_t SDPort(uint32_t offset, int size, int write, uint32_t value)
     offset &= 0xfc;
     if (size != 4) return 0;
     if (!SD_ASYNC) return legacy_port(offset, size, write, value);
-    if (write && offset == 0 && SD_OP(value) >= 0x101 && SD_OP(value) <= 0x103) {
+    if (write && offset == 0 && value >= 0x101 && value <= 0x103) {
         const uint32_t session = __atomic_load_n(&epoch, __ATOMIC_ACQUIRE);
-        r = SD_OP(value) == 0x103 ? collect() : submit(SD_DISK(value), SD_OP(value) == 0x102);
+        r = value == 0x103 ? collect() : submit(value == 0x102);
         SD_TEST_POINT(10);
         slot_lock();
         /* A reset may have resumed after the copy owner released BUSY. Never
@@ -1439,12 +1376,8 @@ uint32_t SDPort(uint32_t offset, int size, int write, uint32_t value)
         switch (offset) {
             case 0x24: r = 0x53440100 | (__atomic_load_n(&worker_ready, __ATOMIC_ACQUIRE)
                            && __atomic_load_n(&init_ready, __ATOMIC_ACQUIRE) ? 3 : 0)
-                           | (PPC_SD_BOOT && __atomic_load_n(&published_boot, __ATOMIC_ACQUIRE) ? 4 : 0)
-                           | (slices_count() ? 16 : 0); break;
+                           | (PPC_SD_BOOT && __atomic_load_n(&published_boot, __ATOMIC_ACQUIRE) ? 4 : 0); break;
             case 0x48: r = PPC_SD_BOOT ? __atomic_load_n(&published_boot, __ATOMIC_ACQUIRE) : 0; break;
-            case 0x4c: r = slices_count(); break;
-            case 0x50: case 0x54: case 0x58: case 0x5c: case 0x60: case 0x64: case 0x68:
-                r = slice_sectors((offset - 0x50) >> 2); break;
             case 0x28:
                 if (write && state == IDLE && !(gate() & SD_DENIED)) request_id = value;
                 r = request_id; break;

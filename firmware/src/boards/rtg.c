@@ -479,7 +479,7 @@ uint32_t RTGPort(uint32_t offset, int size, int write, uint32_t value)
 #endif
 
 #if PI5_MMU_PROFILE
-            if (query_selector >= 0x7400 && query_selector <= 0x74c5) {
+            if (query_selector >= 0x7400 && query_selector <= 0x7480) {
                 extern uint32_t pi5_mmu_query(unsigned);
                 return write ? 0 : pi5_mmu_query(query_selector);
             }

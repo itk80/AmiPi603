@@ -1,15 +1,12 @@
-.KEY SYSTEM/K,PART/K
+.KEY SYSTEM/K
 .BRA {
 .KET }
 .DEF SYSTEM "SYS:"
-.DEF PART "ALL"
 ; SPDX-License-Identifier: MPL-2.0
-; Update-AmiPi603: install the AmiPi603 drivers and programs from this folder into an installed AmigaOS 4.1,
-; without reinstalling the system. Run it from the folder that holds them:
+; Update-AmiPi603: install the AmiPi603 drivers from this folder into an installed AmigaOS 4.1,
+; without reinstalling the system. Run it from the folder that holds the drivers:
 ;   CD <folder>
 ;   Execute Update-AmiPi603
-; PART=DRIVERS installs only the drivers (they load at the next start), PART=APPS only the programs
-; (AmiPi603Update, PiMon, PiWiFi, wifistatus, Install-Amelinium: no restart needed). Without PART: both.
 ; The first run copies the drivers in place to SYS:AmiPi603-backup/; later runs keep that copy. Turn the Amiga off and on afterwards.
 FailAt 21
 If NOT EXISTS amigappc-sd.device
@@ -47,67 +44,19 @@ If NOT EXISTS {SYSTEM}AmiPi603-backup
   If EXISTS {SYSTEM}Utilities/AmiPi603Update
     Copy {SYSTEM}Utilities/AmiPi603Update {SYSTEM}AmiPi603-backup/ QUIET
   EndIf
-  If EXISTS {SYSTEM}S/Network-Startup
-    Copy {SYSTEM}S/Network-Startup {SYSTEM}AmiPi603-backup/ QUIET
-  EndIf
 EndIf
-If NOT "{PART}" EQ "DRIVERS"
-  ; ---- the programs
-  ; (AmiPi603Update takes the programs the user did not choose out of the folder first)
-  If EXISTS wifistatus
-    Copy wifistatus {SYSTEM}C/ QUIET
-  EndIf
-  If EXISTS AmiPi603Update
-    Copy AmiPi603Update {SYSTEM}Utilities/ QUIET
-  EndIf
-  If EXISTS PiMon
-    Copy PiMon {SYSTEM}Utilities/ QUIET
-    Copy PiMon {SYSTEM}C/ QUIET
-  EndIf
-  ; PiWiFi: the Wi-Fi networks and the TCP/IP values of the cable and of Wi-Fi. Its WATCH mode stays in the
-  ; background from S:Network-Startup and puts fixed TCP/IP values in when the link changes.
-  If EXISTS PiWiFi
-    Copy PiWiFi {SYSTEM}Utilities/ QUIET
-    If EXISTS {SYSTEM}S/Network-Startup
-      Search >NIL: {SYSTEM}S/Network-Startup "PiWiFi WATCH"
-      If WARN
-        Echo "" >>{SYSTEM}S/Network-Startup
-        Echo "Run >NIL: SYS:Utilities/PiWiFi WATCH" >>{SYSTEM}S/Network-Startup
-        Echo "Added PiWiFi WATCH to S/Network-Startup."
-      EndIf
-    EndIf
-  EndIf
-  ; Install-Amelinium: a script that fetches the Amelinium browser from Aminet; with its icon, on the desktop
-  If EXISTS Install-Amelinium
-    Copy Install-Amelinium {SYSTEM}Utilities/ QUIET
-    ; the script bit: Workbench starts a script from its icon only with it
-    Protect {SYSTEM}Utilities/Install-Amelinium +s
-    ; (an icon that is there keeps its place on the desktop)
-    If NOT EXISTS {SYSTEM}Utilities/Install-Amelinium.info
-      If EXISTS Install-Amelinium.info
-        Copy Install-Amelinium.info {SYSTEM}Utilities/ QUIET
-      EndIf
-    EndIf
-    If NOT EXISTS {SYSTEM}.backdrop
-      Echo ":Utilities/Install-Amelinium" >{SYSTEM}.backdrop
-    Else
-      Search >NIL: {SYSTEM}.backdrop ":Utilities/Install-Amelinium"
-      If WARN
-        Echo ":Utilities/Install-Amelinium" >>{SYSTEM}.backdrop
-      EndIf
-    EndIf
-  EndIf
-  Echo "AmiPi603 programs updated."
-EndIf
-; (Skip, not Quit: Quit would also end a script that runs this one)
-If "{PART}" EQ "APPS"
-  Skip done
-EndIf
-; ---- the drivers
 Copy amigappc-sd.device {SYSTEM}Kickstart/ QUIET
 Copy AmigaPPCRTG.card {SYSTEM}Libs/Picasso96/ QUIET
 Copy W3D_AmigaPPC.library {SYSTEM}Libs/Warp3D/HWDrivers/ QUIET
 Copy amigappc-net.device {SYSTEM}Devs/Networks/ QUIET
+Copy wifistatus {SYSTEM}C/ QUIET
+If EXISTS AmiPi603Update
+  Copy AmiPi603Update {SYSTEM}Utilities/ QUIET
+EndIf
+If EXISTS PiMon
+  Copy PiMon {SYSTEM}Utilities/ QUIET
+  Copy PiMon {SYSTEM}C/ QUIET
+EndIf
 ; SoftComposite (from 0.2.7): compositing for SDL2 windows, started from S:User-Startup; S:SoftComposite.off switches it off.
 ; In Echo ** is one *: the line in User-Startup reads *>NIL:
 If EXISTS SoftComposite
@@ -137,4 +86,3 @@ If EXISTS amigappc-usb.device
 EndIf
 Echo "AmiPi603 drivers updated; the previous ones are in {SYSTEM}AmiPi603-backup/."
 Echo "Turn the Amiga off and on to load them."
-Lab done

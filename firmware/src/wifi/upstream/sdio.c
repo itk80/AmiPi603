@@ -868,11 +868,6 @@ struct SDIO *sdio_init(struct WiFiBase *WiFiBase)
         FreePooled(WiFiBase->w_MemPool, sdio, sizeof(struct SDIO));
         return NULL;
     }
-#ifdef BCM2712
-    /* AmigaPPC: this controller gates the bus power, and the reset has just switched it off (3.3 V, on) */
-    wr32(WiFiBase->w_SDIOBase, EMMC_CONTROL0, 0x0f00);
-    delay_us(10000, WiFiBase);
-#endif
 
     D(bug("[WiFi]   control0: %08lx, control1: %08lx, control2: %08lx\n", 
             rd32(WiFiBase->w_SDIOBase, EMMC_CONTROL0),

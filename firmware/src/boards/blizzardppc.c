@@ -612,13 +612,8 @@ static uint32_t board_access(uint32_t addr, int size, int write, uint32_t value,
         if ((offset & 0xff00) == 0x0100) return RTGPort(offset, size, write, value);
 #endif
 #if PI5_ETH
-#if PI5_WIFI
-        extern uint32_t pi5_net_port(uint32_t, int, int, uint32_t);
-        if ((offset & 0xff00) == 0x0200) return pi5_net_port(offset, size, write, value);
-#else
         extern uint32_t pi5_eth_port(uint32_t, int, int, uint32_t);
         if ((offset & 0xff00) == 0x0200) return pi5_eth_port(offset, size, write, value);
-#endif
 #endif
 #if PI5_USB_PROBE
         extern uint32_t pi5_usb_probe(unsigned, int, int);
@@ -706,24 +701,6 @@ uint32_t bppc_bus_hist[128][3], *bppc_bus_last;     /* [2]: ticks of the ARM tim
 #endif
 
 /* The PPC: board, or the bus of the Amiga */
-#ifndef PPC_CHIP_KEEP
-#define PPC_CHIP_KEEP 1
-#endif
-#if PPC_CHIP_KEEP
-#include "chip_keep.h"
-static uint32_t chip_read(uint32_t addr)
-{
-#if PI5_MMU_PROFILE
-    extern void pi5_mmu_chip(uint32_t addr, int size, int write, uint32_t value);
-    const uint32_t v = bus(addr, 4, 0, 0);
-    pi5_mmu_chip(addr, 4, 0, v);
-    return v;
-#else
-    return bus(addr, 4, 0, 0);
-#endif
-}
-#endif
-
 uint32_t BPPCBus(uint32_t addr, int size, int write, uint32_t value)
 {
 #if PPC_PERF
@@ -784,18 +761,6 @@ uint32_t BPPCBus(uint32_t addr, int size, int write, uint32_t value)
             return size == 2 ? dmaconr : (addr & 1) ? dmaconr & 0xff : dmaconr >> 8;
         }
     }
-
-#if PPC_CHIP_KEEP
-    /* The bounds of the chip memory header, read by AmigaOS 4 in its memory calls: see chip_keep.h */
-    if (addr < 0x00200000 && !(io[REG_INT] & INT_MASTER)) {
-        static struct chip_keep kept[2];
-        uint32_t v;
-        uint64_t now;
-        asm volatile("mrs %0, CNTPCT_EL0" : "=r"(now));
-        if (chip_keep_access(kept, addr, size, write, now, 1080000, chip_read, &v))
-            return v;
-    }
-#endif
 
     /* INTENA: the master enable bit stays here while the PPC handles the interrupts, the other bits go to the chipset */
     if (write && size == 2 && (addr & 0x00ffffff) == 0x00dff09a) {
@@ -865,14 +830,6 @@ uint32_t BPPCBus(uint32_t addr, int size, int write, uint32_t value)
         if (count++ < 16)
             kprintf("[BPPC] WARNING: PPC %s address %08x, no memory there (#%d)\n", write ? "writes to" : "reads", addr, count);
     }
-#if PI5_MMU_PROFILE
-    if (addr < 0x00200000) {
-        extern void pi5_mmu_chip(uint32_t addr, int size, int write, uint32_t value);
-        const uint32_t v = bus(addr, size, write, value);
-        pi5_mmu_chip(addr, size, write, write ? value : v);
-        return v;
-    }
-#endif
 
     return bus(addr, size, write, value);
 }
@@ -1048,8 +1005,6 @@ int BPPCHold68k(void)
         sd_reset_service();
 #ifndef BCM2712
         if (!(RTGFrame() | WiFiService()))
-#elif PI5_RTG && PI5_WIFI
-        if (!((port_off[0] ? 0 : RTGFrame()) | WiFiService()))
 #elif PI5_RTG
         if (port_off[0] || !RTGFrame())
 #endif
@@ -1148,17 +1103,9 @@ void BPPCInit(const uint8_t *rom, const uint8_t *flash, int trace, int sd_selfte
 #if defined(BCM2712) && PI5_ETH
     extern int pi5_eth_init(void);
     of_node_t *cfg = dt_find_node("/emu68");
-#if PI5_WIFI
-    /* the cable if config.txt asks for it, and the radio; one port for both (boards/wifi_port.c) */
-    extern uint8_t pi5_net_cable;
-    port_off[1] = !cfg || dt_find_property(cfg, "net-off");
-    pi5_net_cable = !port_off[1] && dt_find_property(cfg, "ethernet") && pi5_eth_init();
-    kprintf("[ETH] guest port %s, cable %s\n", port_off[1] ? "off" : "ready", pi5_net_cable ? "on" : "off");
-#else
     port_off[1] = !cfg || dt_find_property(cfg, "net-off") ||
                   !dt_find_property(cfg, "ethernet") || !pi5_eth_init();
     kprintf("[ETH] guest port %s\n", port_off[1] ? "off" : "ready");
-#endif
 #endif
     bppc_trace = trace;
     for (uint32_t i=0; i < MAP_SIZE; i++)

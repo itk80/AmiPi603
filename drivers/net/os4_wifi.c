@@ -2,9 +2,8 @@
 /*
  * amigappc-net.device - SANA-II device of AmigaOS 4 for the network port of
  * the Blizzard PPC model of the AmigaPPC fork of Emu68 (src/boards/wifi_port.c).
- * The radio of the Raspberry Pi is on the ARM side; this device moves Ethernet
- * frames and hands over the network to join: the one saved by PiWiFi in
- * ENVARC:AmiPi603/WiFi when the unit is opened, or one sent with WIFI_JOIN.
+ * The radio of the Raspberry Pi, the name of the network and its passphrase
+ * are on the ARM side; this device moves Ethernet frames.
  *
  * One unit. Clients have to bring a native copy hook (S2_SANA2HOOK), as
  * Roadshow does. VBlank signals the sleeping receiver only for RX or a link change.
@@ -20,7 +19,6 @@
 #include <exec/interrupts.h>
 #include <hardware/intbits.h>
 #include <interfaces/exec.h>
-#include <interfaces/dos.h>
 #include <interfaces/utility.h>
 #include <utility/hooks.h>
 #include <stdint.h>
@@ -46,7 +44,7 @@ void *memset(void *p, int c, size_t n)
 #define PORT ((volatile uint32_t *)0x00f70200)
 enum { PORT_ID, PORT_STATE, PORT_MAC_HIGH, PORT_MAC_LOW, PORT_BUFFER, PORT_LENGTH, PORT_COMMAND, PORT_CAPS, PORT_IRQ };
 enum { PORT_MAGIC = 0x41505746, STATE_THERE = 1, STATE_LINK = 2, STATE_FAILED = 4, STATE_RX = 16 };
-enum { DO_START = 1, DO_SEND, DO_RECEIVE, DO_STATUS, DO_SCAN, DO_REFRESH, DO_JOIN, DO_LEAVE, DO_REMEMBER, MTU = 1500, HEADER = 14, FRAME = MTU + HEADER };
+enum { DO_START = 1, DO_SEND, DO_RECEIVE, DO_STATUS, DO_SCAN, DO_REFRESH, MTU = 1500, HEADER = 14, FRAME = MTU + HEADER };
 
 struct net_base {
     struct Device device;
@@ -63,7 +61,7 @@ struct net_base {
     ULONG wake_mask, startup_signal;
     int worker_ready;
     struct Sana2DeviceStats stats;
-    uint8_t mac[6], configured, saved;
+    uint8_t mac[6], configured;
     volatile uint8_t online, link;
     uint8_t rx[FRAME + 2], tx[FRAME + 2];
 };
@@ -92,9 +90,9 @@ static struct net_base *init(struct net_base *b, BPTR seg, struct ExecIFace *exe
     lib->lib_Node.ln_Name = (STRPTR)DEVICE_NAME;
     lib->lib_Node.ln_Type = NT_DEVICE;
     lib->lib_Version = 1;
-    lib->lib_Revision = 5;
+    lib->lib_Revision = 4;
     lib->lib_Flags = LIBF_CHANGED | LIBF_SUMUSED;
-    lib->lib_IdString = (STRPTR)DEVICE_NAME " 1.5";
+    lib->lib_IdString = (STRPTR)DEVICE_NAME " 1.4";
     b->exec = exec;
     b->segment = seg;
     exec->InitSemaphore(SELF(exec) &b->lock);
@@ -244,46 +242,6 @@ static void receiver(struct net_base *b)
     }
 }
 
-/* The network saved by PiWiFi goes to the port, once; a start of the system then waits for its link, so that
-   the stack does not ask for an address before the radio has joined. */
-static void saved_network(struct net_base *b)
-{
-    struct ExecIFace *exec = b->exec;
-    struct Library *dos;
-    struct DOSIFace *d;
-    int32 got = 0;
-
-    if (b->saved || !(PORT[PORT_CAPS] & 8) || exec->FindTask(SELF(exec) 0)->tc_Node.ln_Type != NT_PROCESS)
-        return;
-    b->saved = 1;
-    if (!(dos = exec->OpenLibrary(SELF(exec) "dos.library", 50)))
-        return;
-    if ((d = (struct DOSIFace *)exec->GetInterface(SELF(exec) dos, "main", 1, 0))) {
-        APTR window = d->SetProcWindow(SELF(d) (APTR)-1);       /* no requester for a missing volume */
-        BPTR file = d->Open(SELF(d) "ENVARC:AmiPi603/WiFi", MODE_OLDFILE);
-        if (file) {
-            got = d->Read(SELF(d) file, b->tx, WIFI_JOIN_SIZE);
-            d->Close(SELF(d) file);
-        }
-        d->SetProcWindow(SELF(d) window);
-        exec->DropInterface(SELF(exec) (struct Interface *)d);
-    }
-    exec->CloseLibrary(SELF(exec) dos);
-    if (got == WIFI_JOIN_SIZE && port(b->tx, WIFI_JOIN_SIZE, DO_REMEMBER) == 0 && !(PORT[PORT_STATE] & STATE_LINK)) {
-        /* the port gives up a join after twelve seconds; the count is only a second limit */
-        int seen = 0;
-        for (uint32_t i = 0; i < 150 && !(PORT[PORT_STATE] & STATE_LINK); ++i) {
-            if (port(b->rx, 0, DO_STATUS) == 0) {
-                if (b->rx[7] & (WIFI_JOINING | WIFI_WORK_BUSY)) seen = 1;
-                else if (seen || i > 10) break;
-            }
-            for (volatile uint32_t spin = 0; spin < 100000 && !(PORT[PORT_STATE] & STATE_LINK); ++spin)
-                ;
-        }
-    }
-    for (unsigned i = 0; i < WIFI_JOIN_SIZE; i++) b->tx[i] = 0;
-}
-
 static void open_unit(struct DeviceManagerInterface *self, struct IORequest *io, uint32 unit, uint32 flags)
 {
     struct net_base *b = (struct net_base *)self->Data.LibBase;
@@ -302,7 +260,6 @@ static void open_unit(struct DeviceManagerInterface *self, struct IORequest *io,
     }
     if (PORT[PORT_STATE] & STATE_THERE) {
         uint32_t high = PORT[PORT_MAC_HIGH], low = PORT[PORT_MAC_LOW];
-        saved_network(b);
         b->mac[0] = high >> 24; b->mac[1] = high >> 16; b->mac[2] = high >> 8; b->mac[3] = high;
         b->mac[4] = low >> 24; b->mac[5] = low >> 16;
         if (!b->task) {
@@ -408,19 +365,6 @@ static int dispatch(struct net_base *b, struct IOSana2Req *r, int *queued)
     case WIFI_SCAN: case WIFI_REFRESH:
         if (!(PORT[PORT_CAPS] & 2)) return IOERR_NOCMD;
         PORT[PORT_COMMAND] = r->ios2_Req.io_Command == WIFI_SCAN ? DO_SCAN : DO_REFRESH;
-        return PORT[PORT_COMMAND] ? S2ERR_NO_RESOURCES : 0;
-    case WIFI_JOIN: case WIFI_REMEMBER: {
-        uint32_t result;
-        if (!(PORT[PORT_CAPS] & 8)) return IOERR_NOCMD;
-        if (!r->ios2_Data || r->ios2_DataLength != WIFI_JOIN_SIZE) return IOERR_BADLENGTH;
-        b->exec->CopyMem(SELF(b->exec) r->ios2_Data, b->tx, WIFI_JOIN_SIZE);
-        result = port(b->tx, WIFI_JOIN_SIZE, r->ios2_Req.io_Command == WIFI_JOIN ? DO_JOIN : DO_REMEMBER);
-        for (unsigned i = 0; i < WIFI_JOIN_SIZE; i++) b->tx[i] = 0;
-        return result ? S2ERR_NO_RESOURCES : 0;
-    }
-    case WIFI_LEAVE:
-        if (!(PORT[PORT_CAPS] & 8)) return IOERR_NOCMD;
-        PORT[PORT_COMMAND] = DO_LEAVE;
         return PORT[PORT_COMMAND] ? S2ERR_NO_RESOURCES : 0;
     case S2_DEVICEQUERY: {
         struct Sana2DeviceQuery *q = r->ios2_StatData;
@@ -544,6 +488,6 @@ static const struct TagItem create[] = {
 const struct Resident resident = {
     RTC_MATCHWORD, (struct Resident *)&resident, (APTR)(&resident + 1),
     RTF_NATIVE | RTF_AUTOINIT, 1, NT_DEVICE, 0, (STRPTR)DEVICE_NAME,
-    (STRPTR)DEVICE_NAME " 1.5", (APTR)create
+    (STRPTR)DEVICE_NAME " 1.4", (APTR)create
 };
 int _start(void) { return 20; }

@@ -63,8 +63,6 @@ if [ "${PI5:-ON}" = ON ]; then
   if [ -n "${RELEASE:-}" ]; then
     P5="$P5 -DAMIPI603_RELEASE=$(echo "$RELEASE" | awk -F. '{ printf "0x%02x%02x%02x", $1, $2, $3 }')"
   fi
-  # The Pi 5's own radio beside the cable: one AmigaOS interface, the cable first (PiWiFi manages the networks)
-  P5="$P5 -DPI5_WIFI=1"
   # USB storage is read only on the Pi 5 so far
   P5="$P5 -DPI5_USB=1 -DPI5_USB_PROBE=1 -DPPC_USB=1 -DPPC_USB_READ_ONLY=1"
   cmake -S "$ROOT/firmware" -B "$BUILD-pi5" -G Ninja \

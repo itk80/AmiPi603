@@ -30,7 +30,6 @@
 #include <emu68/ppc/mmu_profile.hpp>
 static Pi5MmuProfile pi5_mmu;
 extern "C" uint32_t pi5_mmu_query(unsigned selector) { return pi5_mmu.query(selector); }
-extern "C" void pi5_mmu_chip(uint32_t addr, int size, int write, uint32_t value) { pi5_mmu.chip(addr, size, write, value); }
 #endif
 #include "PPC.h"
 #include "ppc_fast_indirect.h"
@@ -236,9 +235,6 @@ static int translate(struct PPCState *ctx, uint32_t ea, int kind, Access *a)
 /* Hand the exception over to the main loop */
 static void raise(struct PPCState *ctx, uint32_t ea, const Access &a)
 {
-#if PI5_MMU_PROFILE
-    pi5_mmu.event(a.vec == 0x1000 ? 0 : a.vec == 0x1100 ? 1 : a.vec == 0x1200 ? 2 : a.vec == 0x300 ? 3 : a.vec == 0x400 ? 4 : 14);
-#endif
     if (a.vec == 0x300) {
         ctx->DAR = ea;
         ctx->DSISR = a.dsisr;
@@ -362,9 +358,6 @@ static void invalidateCode()
 #if PPC_PERF
     ppc_perf[7]++;
 #endif
-#if PI5_MMU_PROFILE
-    pi5_mmu.event(12);
-#endif
     __asm__ volatile("mov " EPOCH_ASM ", %w0"::"r"(GET_EPOCH() + 4));
     cache.invalidateAll();
     unmapRange(ROOT_FETCH, 0, SZ_4G);
@@ -418,7 +411,6 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
     {
         case MMU_OP_TLBIE:
 #if PI5_MMU_PROFILE
-            pi5_mmu.event(5);
             pi5_mmu.invalidate(tlb, DTLB_SETS, ITLB_SETS, tlbClass);
 #endif
 #if PPC_TLB_SPARSE_INVALIDATE == 2
@@ -474,9 +466,6 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
         case MMU_OP_TLBLI:
         {
             const int instr = op == MMU_OP_TLBLI;
-#if PI5_MMU_PROFILE
-            pi5_mmu.event(6 + instr);
-#endif
             const uint32_t set = tlbSet(arg, instr);
             /* The 603e takes the way from SRR1[WAY] as set by the miss. With more ways than two the choice is ours */
             const uint32_t way = PPC_TLB_WAYS == 2 ? (ctx->SRR1 >> 17) & 1 : tlb_victim[set];
@@ -604,18 +593,12 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
             break;
 #endif
         case MMU_OP_SR:
-#if PI5_MMU_PROFILE
-            pi5_mmu.segment(arg & 15, ctx->SR[arg & 15]);
-#endif
             unmapRange(ROOT_DSUP, (uint64_t)(arg & 15) << 28, (uint64_t)((arg & 15) + 1) << 28);
             unmapRange(ROOT_DUSER, (uint64_t)(arg & 15) << 28, (uint64_t)((arg & 15) + 1) << 28);
             invalidateCode();
             break;
 
         case MMU_OP_BAT:
-#if PI5_MMU_PROFILE
-            pi5_mmu.event(11);
-#endif
             unmapRange(ROOT_DSUP, 0, SZ_4G);
             unmapRange(ROOT_DUSER, 0, SZ_4G);
             invalidateCode();
@@ -1007,9 +990,6 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
 #if PPC_PERF
     PerfTimer perf(2);
 #endif
-#if PI5_MMU_PROFILE
-    pi5_mmu.event(13);
-#endif
 #if PI5_TRANSFER_TRACE
     struct AbortTime { uint32_t t; ~AbortTime() { xfer.aborts++; xfer.abort_ticks += tr_now()-t; } } timer{tr_now()};
 #endif
@@ -1045,9 +1025,6 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
 
     if (elr < jit_base || elr >= jit_base + jit_size)
     {
-#if PI5_MMU_PROFILE
-        ++pi5_mmu.live[5][11];
-#endif
         if (wrapped || unaligned)
             return 0;
         /*
@@ -1135,21 +1112,11 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
                 }
                 a.writable = false;
             }
-#if PI5_MMU_PROFILE
-            pi5_mmu.event(15);
-#endif
             install(active, far, a);
             return 1;
         }
 
         /* Not plain memory of the host: bus access or a write to ROM */
-#if PI5_MMU_PROFILE
-        {
-            const uint64_t e = frame[12];
-            const PPCTranslationUnit *u = (PPCTranslationUnit *)((e & ~0x0000001000000000ULL) - sizeof(PPCTranslationUnit));
-            pi5_mmu.bus(a.pa, elr >= e && u->ptu_ARMEntryPoint == (void *)e ? u->ptu_PPCLow : 0, write);
-        }
-#endif
         *far_p = a.pa;
         return 0;
     }
