@@ -358,6 +358,13 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
         list(APPEND TARGET_FILES src/raspi/paula_model.c src/raspi/paula_filter.c)
         set_source_files_properties(src/raspi/paula_model.c src/raspi/paula_filter.c
             PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-builtin")
+        # The radio of the Pi 5 is the chip of the Pi 4 on the second SDHCI controller: the same code (only with PI5_WIFI=1)
+        set(WIFI_FILES src/wifi/firmware_container.c src/wifi/wifi.c src/wifi/control.c src/wifi/upstream/sdio.c src/wifi/upstream/wifipi.c)
+        set_source_files_properties(${WIFI_FILES} PROPERTIES COMPILE_OPTIONS
+            "-I${CMAKE_CURRENT_SOURCE_DIR}/src/wifi;-I${CMAKE_CURRENT_SOURCE_DIR}/src/wifi/compat;-I${CMAKE_CURRENT_SOURCE_DIR}/src/wifi/upstream;-Wno-unused;-Wno-pointer-to-int-cast;-Wno-error")
+        if("${CMAKE_C_FLAGS}" MATCHES "PI5_WIFI=1")
+            list(APPEND TARGET_FILES ${WIFI_FILES})
+        endif()
         list(APPEND TARGET_FILES src/bcm2712/pi5_pcm.c src/raspi/hdmi_audio_signal.c)
         set_source_files_properties(src/bcm2712/pi5_pcm.c src/raspi/hdmi_audio_signal.c
             PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-builtin")

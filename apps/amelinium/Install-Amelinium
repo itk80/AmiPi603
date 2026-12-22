@@ -1,0 +1,62 @@
+.KEY TO/K
+.BRA {
+.KET }
+.DEF TO "SYS:Amelinium"
+; SPDX-License-Identifier: MPL-2.0
+; $VER: Install-Amelinium 1.0 (22.12.2026)
+; Downloads the Amelinium web browser (by Pawel "Juen" Nowak, http://juen.in) from Aminet and puts its AmigaOS 4
+; programs (Amelinium_OS4, the mail client Emalinium_OS4) into a drawer:
+;   Install-Amelinium            into SYS:Amelinium
+;   Install-Amelinium TO=Work:Amelinium
+; Nothing of the browser comes with AmiPi603: the archive (about 70 MB, a few minutes) is fetched over plain HTTP by
+; the Python of AmigaOS 4.1 and unpacked by C:LhA. The browser keeps itself up to date afterwards.
+FailAt 21
+Which >NIL: Python
+If WARN
+  Echo "Python is not installed: it comes with AmigaOS 4.1 Final Edition and does the download."
+  Skip done
+EndIf
+Which >NIL: LhA
+If WARN
+  Echo "LhA is not installed: it comes with AmigaOS 4.1 Final Edition and unpacks the archive."
+  Skip done
+EndIf
+If EXISTS {TO}/Amelinium_OS4
+  Ask "Amelinium is already in {TO}. Download it again and replace it? (y/n)"
+  If NOT WARN
+    Skip done
+  EndIf
+EndIf
+If NOT EXISTS {TO}
+  MakeDir {TO}
+EndIf
+If NOT EXISTS {TO}
+  Echo "Cannot make the drawer {TO}."
+  Skip done
+EndIf
+Echo "Downloading Amelinium from Aminet (about 70 MB, a few minutes)..."
+Python -c "import urllib; urllib.urlretrieve('http://ftp.fau.de/aminet/comm/www/Amelinium.lha','{TO}/Amelinium.lha')"
+LhA >NIL: t {TO}/Amelinium.lha
+If WARN
+  Echo "The first server did not give the archive, trying another one..."
+  Python -c "import urllib; urllib.urlretrieve('http://de.aminet.net/aminet/comm/www/Amelinium.lha','{TO}/Amelinium.lha')"
+  LhA >NIL: t {TO}/Amelinium.lha
+  If WARN
+    Delete >NIL: {TO}/Amelinium.lha
+    Echo "The download failed. Is the network up? (Try: Ping aminet.net)"
+    Skip done
+  EndIf
+EndIf
+Echo "Unpacking..."
+LhA >NIL: x {TO}/Amelinium.lha #?_OS4#? #?.txt #?.readme #?.html pdfjs/#? Catalogs/#? {TO}/
+If WARN
+  Echo "Unpacking failed; the archive is left in {TO}/Amelinium.lha."
+  Skip done
+EndIf
+Delete >NIL: {TO}/Amelinium.lha
+Echo "Amelinium is in {TO}: start Amelinium_OS4 there."
+If NOT EXISTS LIBS:amisslmaster.library
+  Echo "AmiSSL is not installed: http:// pages work, https:// ones need AmiSSL 5 or 6 (from Aminet, util/libs)."
+EndIf
+; (started from the icon, the output window stays until it is closed)
+Lab done

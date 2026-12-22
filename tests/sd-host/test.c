@@ -562,6 +562,18 @@ static uint32_t port(uint32_t lba, uint32_t count, uint32_t buffer, int write)
     return reported;
 }
 
+#if PPC_SD_SLICES
+/* The same on a further disk: its number goes into bits 16-31 of the command */
+static uint32_t port_disk(uint32_t disk, uint32_t lba, uint32_t count, uint32_t buffer, int write)
+{
+    translate_calls = 0;
+    expected_pages = (int)(((uint64_t)count * 512 + (buffer & 4095) + 4095) / 4096);
+    SDPort(0x04, 4, 1, lba); SDPort(0x08, 4, 1, count); SDPort(0x0c, 4, 1, buffer);
+    SDPort(0x00, 4, 1, disk << 16 | (write ? 2 : 1));
+    return SDPort(0x00, 4, 0, 0);
+}
+#endif
+
 static void reads_are_passive(void)
 {
     const int n = card_commands;
@@ -2357,15 +2369,59 @@ int main(void)
               && card[(BOOT_START + 31) * 512 + 511] == 0x5a);
         CHECK("boot write past the end refused", port(0x80000000u | 31, 2, GUEST_BASE, 1) == ST_RANGE);
         CHECK("boot read past the end refused", port(0x80000000u | BOOT_SIZE, 1, GUEST_BASE, 0) == ST_RANGE);
-        CHECK("published range: boot inside", published_range(0x80000000u | 30, 2));
-        CHECK("published range: boot outside", !published_range(0x80000000u | 31, 2));
-        CHECK("published range: drive", published_range(PART_SIZE - 1, 1) && !published_range(PART_SIZE, 1));
+        CHECK("published range: boot inside", published_range(0, 0x80000000u | 30, 2));
+        CHECK("published range: boot outside", !published_range(0, 0x80000000u | 31, 2));
+        CHECK("published range: drive", published_range(0, PART_SIZE - 1, 1) && !published_range(0, PART_SIZE, 1));
         fresh(1);
         init();
         CHECK("no FAT partition: 0x48 is 0", SDPort(0x48, 4, 0, 0) == 0);
         CHECK("no FAT partition: boot sector refused", port(0x80000000u, 1, GUEST_BASE, 0) == ST_RANGE);
-        CHECK("no FAT partition: published range refuses", !published_range(0x80000000u, 1));
+        CHECK("no FAT partition: published range refuses", !published_range(0, 0x80000000u, 1));
         puts("group B: FAT boot partition through bit 31 (PPC_SD_BOOT)");
+    }
+#endif
+#if PPC_SD_SLICES
+    /* Further type 0x76 partitions: sectors 2112.. (1024) and 3136.. (512), reached with the disk number in the command */
+    {
+        enum { S1_START = 2112, S1_SIZE = 1024, S2_START = 3136, S2_SIZE = 512 };
+        uint8_t *e;
+        fresh(1);
+        e = card + 0x1ce; e[4] = 0x76; put32(e + 8, S1_START); put32(e + 12, S1_SIZE);
+        e = card + 0x1de; e[4] = 0x76; put32(e + 8, S2_START); put32(e + 12, S2_SIZE);
+        init();
+        CHECK("slices: count on 0x4c", SDPort(0x4c, 4, 0, 0) == 2);
+        CHECK("slices: size of slice 1 on 0x50", SDPort(0x50, 4, 0, 0) == S1_SIZE);
+        CHECK("slices: size of slice 2 on 0x54", SDPort(0x54, 4, 0, 0) == S2_SIZE);
+        CHECK("slices: no slice 3", SDPort(0x58, 4, 0, 0) == 0);
+        CHECK("slices: drive unchanged", SDPort(0x10, 4, 0, 0) == PART_SIZE);
+        CHECK("slices: slice 1 read", port_disk(1, 5, 2, GUEST_BASE, 0) == ST_OK
+              && !memcmp(guest, &card[(S1_START + 5) * 512], 1024));
+        CHECK("slices: slice 2 read", port_disk(2, 7, 1, GUEST_BASE, 0) == ST_OK
+              && !memcmp(guest, &card[(S2_START + 7) * 512], 512));
+        CHECK("slices: slice 2 last sector", port_disk(2, S2_SIZE - 1, 1, GUEST_BASE, 0) == ST_OK
+              && !memcmp(guest, &card[(S2_START + S2_SIZE - 1) * 512], 512));
+        CHECK("slices: past the end of slice 2 refused", port_disk(2, S2_SIZE, 1, GUEST_BASE, 0) == ST_RANGE);
+        CHECK("slices: straddling the end refused", port_disk(1, S1_SIZE - 1, 2, GUEST_BASE, 0) == ST_RANGE);
+        CHECK("slices: no slice 3 to read", port_disk(3, 0, 1, GUEST_BASE, 0) == ST_RANGE);
+        CHECK("slices: drive read unchanged", port(9, 1, GUEST_BASE, 0) == ST_OK
+              && !memcmp(guest, &card[(PART_START + 9) * 512], 512));
+        CHECK("published range: slice inside", published_range(1, 1000, 24));
+        CHECK("published range: slice outside", !published_range(1, 1000, 25));
+        CHECK("published range: no such slice", !published_range(3, 0, 1));
+        fresh(1);
+        init();
+        CHECK("one 0x76 partition: no slices", SDPort(0x4c, 4, 0, 0) == 0 && SDPort(0x50, 4, 0, 0) == 0);
+        CHECK("one 0x76 partition: slice sector refused", port_disk(1, 0, 1, GUEST_BASE, 0) == ST_RANGE);
+        /* disks past 128 GiB and past 2^31 sectors: all 32 bits of the sector count from the disk's start */
+        {
+            uint32_t first = 0;
+            published_slices = 1; slice_start[0] = 0x1000; slice_size[0] = 0xf0000000u;
+            CHECK("large disk: sector above 2^28", card_sector(1, 0x20000000u, 8, &first) && first == 0x20001000u);
+            CHECK("large disk: sector with bit 31", card_sector(1, 0x90000000u, 1, &first) && first == 0x90001000u);
+            CHECK("large disk: end", card_sector(1, 0xefffffffu, 1, &first) && !card_sector(1, 0xefffffffu, 2, &first));
+            published_slices = 0; slice_start[0] = slice_size[0] = 0;
+        }
+        puts("group S: further type 0x76 partitions as slices (PPC_SD_SLICES)");
     }
 #endif
     extra_tests();

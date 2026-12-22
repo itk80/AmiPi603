@@ -110,6 +110,9 @@ class CardTests(unittest.TestCase):
             if with_usb:
                 (artifacts / m.USB_DRIVER).write_bytes(b'synthetic USB native device')
                 (artifacts / 'SoftComposite').write_bytes(b'synthetic SoftComposite')   # release sets from 0.2.7
+                (artifacts / 'PiWiFi').write_bytes(b'synthetic PiWiFi')                 # release sets from 0.3.1
+                (artifacts / 'Install-Amelinium').write_bytes(b'; synthetic script\n')
+                (artifacts / 'Install-Amelinium.info').write_bytes(b'\xe3\x10' + bytes(76))
             (artifacts / 'minirom.bin').write_bytes(b'\x11\x11synthetic minirom')
             if pi5:
                 (artifacts / m.PI5_KERNEL).write_bytes(b'synthetic Pi 5 kernel')
@@ -132,6 +135,8 @@ class CardTests(unittest.TestCase):
                      'System/Devs/Monitors/CVisionPPC': b'synthetic monitor',
                      'System/Devs/Monitors/CVisionPPC.info': bytes(icon),
                      'System/S/Startup-Sequence': b'Echo synthetic fixture\n',
+                     'System/S/Network-Startup': b'AddNetInterface QUIET x\n',
+                     'System/Prefs/Internet.info': bytes(icon),
                      # Names Windows forbids must survive into the Amiga image unchanged.
                      'System/Prefs/Env-Archive/MUI/<<Global>>.prefs': b'synthetic MUI prefs',
                      'System/Odd|Dir/a?b*"c%41': b'nested escaped names'}
@@ -257,7 +262,10 @@ class CardTests(unittest.TestCase):
             expected_files = [(target, (artifacts / name).read_bytes()) for name, target in m.DRIVERS.items()]
             if with_usb:
                 expected_files += [('Kickstart/' + m.USB_DRIVER, b'synthetic USB native device'),
-                                   ('Libs/Picasso96/SoftComposite', b'synthetic SoftComposite')]
+                                   ('Libs/Picasso96/SoftComposite', b'synthetic SoftComposite'),
+                                   ('Utilities/PiWiFi', b'synthetic PiWiFi'),
+                                   ('Utilities/Install-Amelinium', b'; synthetic script\n'),
+                                   ('S/Network-Startup', b'AddNetInterface QUIET x\n\n' + m.PIWIFI_WATCH.encode())]
                 if not with_updates:
                     expected_files += [('S/User-Startup', b'installed User-Startup\n\n' + m.SOFTCOMPOSITE_BLOCK.encode())]
             if with_updates:
@@ -271,7 +279,7 @@ class CardTests(unittest.TestCase):
                     ('Devs/NetInterfaces/AmigaPPCNet', b'device=amigappc-net.device\nunit=0\nconfigure=dhcp\n'),
                     ('Prefs/Env-Archive/Warp3D/HWDriver', b'W3D_AmigaPPC.library\n'),
                     ('Kickstart/KickLayout-A1200', b'MODULE Kickstart/A1200/scsi.device_ppc.kmod\nMODULE Kickstart/amigappc-sd.device\n' + updated_layout + (b'MODULE Kickstart/amigappc-usb.device\n' if with_usb else b'')),
-                    ('Kickstart/diskboot.config', b'example.device 1 1\namigappc-sd.device 1 1\n'),
+                    ('Kickstart/diskboot.config', b'example.device 1 1\namigappc-sd.device 9 1\n'),
                     ('Prefs/Env-Archive/MUI/<<Global>>.prefs', b'synthetic MUI prefs'),
                     ('Odd|Dir/a?b*"c%41', b'nested escaped names')]:
                 extracted = tmp / 'readback'
@@ -280,6 +288,11 @@ class CardTests(unittest.TestCase):
                 self.assertEqual(result, 0)
                 self.assertEqual(extracted.read_bytes(), expected)
                 extracted.unlink()
+            if with_usb:    # the script bit lets Workbench start the script from its icon
+                listing = io.StringIO()
+                with contextlib.redirect_stdout(listing):
+                    self.assertEqual(xdftool.main([str(hdf), 'open', 'part=DH0', '+', 'list', 'Utilities']), 0)
+                self.assertRegex(listing.getvalue(), r'Install-Amelinium\s.*-s--rwed')
             # Existing output and a mismatched boot checksum must fail safely.
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 m.main(args)

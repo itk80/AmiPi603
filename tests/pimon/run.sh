@@ -5,8 +5,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 B=$(mktemp -d "${TMPDIR:-/tmp}/pimon.XXXXXX")
 trap 'rm -rf "$B"' EXIT HUP INT TERM
-# development tree (tests/, fork/) or the exported one (tools/, firmware/)
-SRC="$ROOT/tests/pimon/pimon.c"; [ -f "$SRC" ] || SRC="$ROOT/tools/pimon/pimon.c"
+# development tree (Apps/, fork/) or the exported one (apps/, firmware/)
+SRC="$ROOT/Apps/PiMon/pimon.c"; [ -f "$SRC" ] || SRC="$ROOT/apps/pimon/pimon.c"
 FW="$ROOT/firmware"; [ -d "$FW" ] || FW="$ROOT/firmware"
 ${CC:-cc} -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DPIMON_TEST "$SRC" -o "$B/pimon"
 "$B/pimon"

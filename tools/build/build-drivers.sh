@@ -38,10 +38,25 @@ link "$ROOT/tools/build/os4.ld" "$OUT/w3dtest.o" '' "$OUT/w3dtest"
 compile -c "$ROOT/drivers/rtg/softcomp.c" -o "$OUT/softcomp.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/softcomp.o" '' "$OUT/SoftComposite"
 # PiMon: the monitor of the Pi, the AmigaOS tasks and the system
-compile -c "$ROOT/tools/pimon/pimon.c" -o "$OUT/pimon.o"
+compile -c "$ROOT/apps/pimon/pimon.c" -o "$OUT/pimon.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/pimon.o" '' "$OUT/PiMon"
 # AmiPi603Update: the release updater (bsdsocket and AmiSSL from the SDK)
-compile -isystem "$SDK/base/Include/netinclude" -c "$ROOT/tools/update/AmiPi603Update.c" -o "$OUT/update.o"
+compile -isystem "$SDK/base/Include/netinclude" -c "$ROOT/apps/update/AmiPi603Update.c" -o "$OUT/update.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/update.o" '' "$OUT/AmiPi603Update"
+# PiWiFi: the Wi-Fi networks and the TCP/IP values of the cable and of Wi-Fi (bsdsocket from the SDK)
+compile -isystem "$SDK/base/Include/netinclude" -c "$ROOT/apps/piwifi/piwifi.c" -o "$OUT/piwifi.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/piwifi.o" '' "$OUT/PiWiFi"
+# What AmiPi603Update runs and reads from the unpacked release: the install script and the needs of the parts
+cp "$ROOT/apps/update/Update-AmiPi603" "$ROOT/apps/update/AmiPi603.req" "$ROOT/apps/amelinium/Install-Amelinium" "$OUT/"
+python3 "$ROOT/tools/build/make-icon.py" "$OUT/Install-Amelinium.info"      # the icon of the script, drawn here
+# ... and the versions of the programs, from their own version texts
+# (and where Update-AmiPi603 puts each: AmiPi603Update reads the installed version there. A new program is a line
+# here and its lines in Update-AmiPi603; the updater takes its list from this file)
+for at in SYS:Utilities/AmiPi603Update SYS:Utilities/PiMon SYS:Utilities/PiWiFi SYS:C/wifistatus SYS:Utilities/Install-Amelinium; do
+    p=${at##*/}
+    v=$(LC_ALL=C grep -a -o "\$VER: $p [0-9][0-9]*\.[0-9][0-9]*" "$OUT/$p" | head -n 1)
+    [ -n "$v" ] || { echo "$p has no version text" >&2; exit 1; }
+    echo "program $p ${v##* } $at" >> "$OUT/AmiPi603.req"
+done
 compile -c "$ROOT/tests/sd-driver/chipread.c" -o "$OUT/chipread.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/chipread.o" '' "$OUT/chipread"
