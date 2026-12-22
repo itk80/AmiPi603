@@ -1,0 +1,17 @@
+; SPDX-License-Identifier: MPL-2.0
+; What the parts of this release need from each other. AmiPi603Update reads it from the unpacked release
+; before it installs a part, and proposes to update the other part too when what is installed is older.
+; <part> needs <other part> <oldest version that works>
+;
+; PiWiFi joins networks through amigappc-net.device 1.5 and the Pi 5 radio of the firmware: both from 0.3.1 on.
+apps needs drivers 0.3.1
+; The drivers of this release run on the firmware of 0.3.0; the new commands of the network device show up
+; with the firmware that has them (capability bits of the port).
+drivers needs firmware 0.3.0
+; The firmware of this release keeps the ports the drivers of 0.3.0 use.
+firmware needs drivers 0.3.0
+; The build adds one line for each program, from the version text in its file:
+; program <name> <version> <installed file>
+; The updater shows and installs the programs listed here, so a release can add one without a new updater.
+; A release carries this file twice: in the zip, and next to it as a file of its own, so that AmiPi603Update
+; can show the versions of the programs before it downloads the zip.

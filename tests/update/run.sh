@@ -6,6 +6,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 B=$(mktemp -d "${TMPDIR:-/tmp}/update.XXXXXX")
 trap 'rm -rf "$B"' EXIT HUP INT TERM
+SRC="$ROOT/Apps/Update/AmiPi603Update.c"; [ -f "$SRC" ] || SRC="$ROOT/apps/update/AmiPi603Update.c"
 ${CC:-cc} -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -DUPDATE_TEST \
-  "$ROOT/tools/update/AmiPi603Update.c" -o "$B/test"
+  "$SRC" -o "$B/test"
 "$B/test" "$@"

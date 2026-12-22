@@ -151,6 +151,15 @@ struct SDIO *WiFiStart(void)
     base.w_SDIOBase = (APTR)0xf2300000UL;
     base.w_GPIOBase = (APTR)gpio;
 
+#ifdef BCM2712
+    /* The pins and WL_ON were set at boot (start.c). The controller is the one of the SD card: a fixed 200 MHz
+       source, the card detect input forced for a soldered chip, the SD pin timing (sdhci-brcmstb.c of Linux). */
+    const uintptr_t cfg = 0xf2300400;
+    (void)tmp;
+    wr32le(cfg + 0x00, (rd32le(cfg + 0x00) & ~(1u << 30)) | (1u << 31));
+    wr32le(cfg + 0x44, (rd32le(cfg + 0x44) & ~3u) | 2);
+    base.w_SDIOClock = 200000000;
+#else
     tmp = rd32le(gpio + 0x0c);
     wr32le(gpio + 0x0c, (tmp & 0xfff) | 0x3ffff000);            /* GPIO 34..39: ALT3, the SDIO lines of the chip */
     tmp = rd32le(gpio + 0xec);
@@ -160,6 +169,7 @@ struct SDIO *WiFiStart(void)
     base.w_SDIOClock = mbox_property(0x00030002, 1, 0);
     mbox_property(0x00038041, 128 + 1, 0);                      /* WL_ON of the chip: off and on */
     mbox_property(0x00038041, 128 + 1, 1);
+#endif
     kprintf("[WiFi] controller clock %d Hz\n", base.w_SDIOClock);
 
     struct SDIO *sdio = sdio_init(&base);
@@ -291,6 +301,7 @@ void WiFiSelfTest(void)
     kprintf("[WiFi] selftest FAIL: joined, but no answer from a DHCP server in 8 s\n");
 }
 
+#ifndef BCM2712
 /* /emu68/eth-selftest: bring the Ethernet of the Pi up at boot and ask the DHCP server of the network for an address */
 void EthSelfTest(void)
 {
@@ -334,3 +345,4 @@ void EthSelfTest(void)
     }
     kprintf("[ETH] selftest FAIL: no answer from a DHCP server (%d frames received)\n", frames);
 }
+#endif

@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * AmiPi603Update: update the AmiPi603 firmware, the AmigaOS drivers or both from the newest release on GitHub,
- * from AmigaOS 4.1. Run it from Workbench or from a Shell:
+ * AmiPi603Update: update the AmiPi603 firmware, the AmigaOS drivers, the programs or all of them from the newest
+ * release on GitHub, from AmigaOS 4.1. Run it from Workbench or from a Shell:
  *
- *     AmiPi603Update [FIRMWARE] [DRIVERS] [ALL] [CHECK] [DOWNLOAD] [PAL|NTSC] [TAG v0.2.6]
+ *     AmiPi603Update [FIRMWARE] [DRIVERS] [APPS] [ALL] [CHECK] [DOWNLOAD] [PAL|NTSC] [TAG v0.2.6] [FORCE]
  *
  * CHECK only shows the newest and the installed versions; DOWNLOAD fetches, checks and unpacks to T: only.
+ * The programs need no restart; which ones there are comes from the release (AmiPi603.req). The release also says there
+ * what its parts need from each other: when the part asked for needs a newer firmware or newer drivers than
+ * the ones installed, the window proposes to update those too; from a Shell it says so and stops (FORCE:
+ * installs just what was asked).
  *
- * From Workbench, or without a job named, it opens a window with the versions and three buttons. The release zip is checked against the SHA-256 the GitHub API gives
+ * From Workbench, or without a job named, it opens a window with the versions and its buttons. The release zip is checked against the SHA-256 the GitHub API gives
  * for it before anything is installed. Drivers are installed by the release's own Update-AmiPi603 script (the
  * old ones go to SYS:AmiPi603-backup/). Firmware files are written to the card's FAT boot partition, mounted as
  * AMIPI603: through unit 1 of amigappc-sd.device (firmware and driver from AmiPi603 0.2.6 on); the old files
@@ -19,7 +23,7 @@
 #include <stddef.h>
 
 #define REPO        "itk80/AmiPi603"
-#define VERSION_TAG "$VER: AmiPi603Update 1.0 (19.12.2026)"
+#define VERSION_TAG "$VER: AmiPi603Update 1.2 (22.12.2026)"
 #define ROM_SIZE    (1024 * 1024)
 #define KICK_SIZE   (512 * 1024)
 
@@ -127,6 +131,7 @@ static void sha_of(const uint8_t *p, size_t n, char out[65])
 struct release {
     char tag[32], version[32];          /* v0.2.6 and 0.2.6 */
     char zip[96], url[512], digest[65]; /* the zip for this video standard */
+    char req_url[512], req_digest[65];  /* AmiPi603.req as a file of its own; req_url "" in a release without it */
 };
 
 /* The string value of "key" after from, inside [from, end); 1 if found and it fits */
@@ -149,18 +154,12 @@ static int json_string(const char *from, const char *end, const char *key, char 
     return p < end;
 }
 
-/* The first release in json (GET /releases?per_page=1, or /releases/tags/x) and its zip for mode "pal"/"ntsc" */
-static int parse_release(const char *json, size_t length, const char *mode, struct release *r)
+/* The file called file among the release's assets: its download URL and SHA-256 */
+static int find_asset(const char *json, const char *end, const char *file, char *url, size_t max, char digest[65])
 {
-    const char *end = json + length, *asset, *next;
     char name[112] = "\"name\":\"";
-    if (!json_string(json, end, "tag_name", r->tag, sizeof r->tag) || r->tag[0] != 'v' || !r->tag[1]) return 0;
-    r->version[0] = 0;
-    add(r->version, sizeof r->version, r->tag + 1);
-    r->zip[0] = 0;
-    add(add(add(add(add(r->zip, sizeof r->zip, "AmiPi603-"), sizeof r->zip, r->version), sizeof r->zip, "-"),
-        sizeof r->zip, mode), sizeof r->zip, ".zip");
-    add(add(name, sizeof name, r->zip), sizeof name, "\"");
+    const char *asset, *next;
+    add(add(name, sizeof name, file), sizeof name, "\"");
     asset = find(json, end, name);
     if (!asset) return 0;
     next = find(asset + 1, end, "\"browser_download_url\":");      /* last field of this asset */
@@ -169,10 +168,166 @@ static int parse_release(const char *json, size_t length, const char *mode, stru
     if (!next) return 0;
     if (!json_string(asset, next, "digest", name, sizeof name) || !mem_eq(name, "sha256:", 7) || str_len(name) != 71)
         return 0;
-    r->digest[0] = 0;
-    add(r->digest, sizeof r->digest, name + 7);
-    return json_string(asset, next, "browser_download_url", r->url, sizeof r->url)
-        && mem_eq(r->url, "https://", 8);
+    digest[0] = 0;
+    add(digest, 65, name + 7);
+    return json_string(asset, next, "browser_download_url", url, max) && mem_eq(url, "https://", 8);
+}
+
+/* The first release in json (GET /releases?per_page=1, or /releases/tags/x) and its zip for mode "pal"/"ntsc" */
+static int parse_release(const char *json, size_t length, const char *mode, struct release *r)
+{
+    const char *end = json + length;
+    if (!json_string(json, end, "tag_name", r->tag, sizeof r->tag) || r->tag[0] != 'v' || !r->tag[1]) return 0;
+    r->version[0] = 0;
+    add(r->version, sizeof r->version, r->tag + 1);
+    r->zip[0] = 0;
+    add(add(add(add(add(r->zip, sizeof r->zip, "AmiPi603-"), sizeof r->zip, r->version), sizeof r->zip, "-"),
+        sizeof r->zip, mode), sizeof r->zip, ".zip");
+    if (!find_asset(json, end, "AmiPi603.req", r->req_url, sizeof r->req_url, r->req_digest)) r->req_url[0] = 0;
+    return find_asset(json, end, r->zip, r->url, sizeof r->url, r->digest);
+}
+
+/* ------------------------------------------------------------------ the programs and their versions */
+
+/* The list comes from the release: "program <name> <version> <installed file>" lines of AmiPi603.req, so a release
+   can bring a program this updater has not heard of. The name is the file name in the release; the installed file is
+   only read here (for its version), the release's own script does the installing. Until a release is read, the list
+   is the one below. */
+enum { PROGRAMS = 12, ALL_PROGRAMS = (1 << PROGRAMS) - 1 };
+
+/* "1.10" as 0x0001000a; 0 if it is not major.minor */
+static uint32_t program_number(const char *text)
+{
+    uint32_t part[2] = { 0, 0 };
+    for (int i = 0; i < 2; i++) {
+        uint32_t digits = 0;
+        while (*text >= '0' && *text <= '9' && digits < 4) { part[i] = part[i] * 10 + (*text++ - '0'); digits++; }
+        if (!digits || (!i && *text++ != '.')) return 0;
+    }
+    return *text ? 0 : part[0] << 16 | part[1];
+}
+
+/* The "1.2" of a program file's "$VER: Name 1.2 (date)"; 0 and "" if the file has none */
+static int file_version(const uint8_t *data, size_t n, char *out, size_t max)
+{
+    const char *p = (const char *)data, *end = p + n;
+    while ((p = find(p, end, "$VER: "))) {
+        const char *s = p += 6;
+        size_t k = 0;
+        while (s < end && (uint8_t)*s > ' ') s++;                 /* the name */
+        if (s < end && *s == ' ') s++;
+        while (s < end && (uint8_t)*s > ' ' && k + 1 < max) out[k++] = *s++;
+        out[k] = 0;
+        if (program_number(out)) return 1;
+    }
+    out[0] = 0;
+    return 0;
+}
+
+/* A word of a "program" line: letters, digits and . _ - (and : / in a path); 0 if it has anything else or does not fit */
+static int program_word(const char **at, const char *end, char *out, size_t max, int path)
+{
+    const char *p = *at;
+    size_t k = 0;
+    while (p < end && *p == ' ') p++;
+    while (p < end && (uint8_t)*p > ' ') {
+        const char c = *p++;
+        const int fine = (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z') || c == '.' || c == '_' || c == '-'
+                         || (path && (c == ':' || c == '/'));
+        if (!fine || k + 1 >= max) return 0;
+        out[k++] = c;
+    }
+    out[k] = 0;
+    *at = p;
+    return k != 0;
+}
+
+/* The "program <name> <version> <installed file>" lines of AmiPi603.req, at most PROGRAMS of them; a line that is not
+   exactly that is left out. Returns how many. */
+static int parse_programs(const char *text, size_t length, char name[PROGRAMS][32], char version[PROGRAMS][16], char path[PROGRAMS][64])
+{
+    const char *end = text + length;
+    int count = 0;
+    while (text < end && count < PROGRAMS) {
+        const char *line = text, *stop;
+        while (text < end && *text != '\n') text++;
+        stop = text;
+        if (text < end) text++;
+        if (stop > line && stop[-1] == '\r') stop--;
+        if (stop - line < 8 || !mem_eq(line, "program ", 8)) continue;
+        line += 8;
+        if (program_word(&line, stop, name[count], 32, 0) && program_word(&line, stop, version[count], 16, 0)
+            && program_number(version[count]) && program_word(&line, stop, path[count], 64, 1) && line == stop)
+            count++;
+    }
+    return count;
+}
+
+/* The programs to tick: those the release has newer than what is installed (or that are not installed) */
+static unsigned newer_programs(int count, char have[PROGRAMS][16], char there[PROGRAMS][16])
+{
+    unsigned mask = 0;
+    for (int i = 0; i < count; i++) if (program_number(there[i]) > program_number(have[i])) mask |= 1u << i;
+    return mask;
+}
+
+/* ------------------------------------------------------------------ what the parts need from each other */
+
+enum { P_FIRMWARE = 1, P_DRIVERS = 2, P_APPS = 4 };
+
+/* "v0.3.1" or "0.3.1" as 0x000301; 0 if it is not a version ("unknown") */
+static uint32_t version_number(const char *text)
+{
+    uint32_t value = 0;
+    if (*text == 'v') text++;
+    for (int part = 0; part < 3; part++) {
+        uint32_t n = 0, digits = 0;
+        while (*text >= '0' && *text <= '9' && digits < 3) { n = n * 10 + (*text++ - '0'); digits++; }
+        if (!digits || n > 255) return 0;
+        if (part < 2) { if (*text++ != '.') return 0; }
+        value = value << 8 | n;
+    }
+    return *text == 0 || *text == '\n' || *text == '\r' || *text == ' ' || *text == '-' ? value : 0;
+}
+
+/* AmiPi603.req of a release: the oldest version of the other part that each part works with (0: any) */
+struct needs { uint32_t apps_drivers, drivers_firmware, firmware_drivers; };
+
+static void parse_needs(const char *text, size_t length, struct needs *needs)
+{
+    static const char *const keys[3] = { "apps needs drivers ", "drivers needs firmware ", "firmware needs drivers " };
+    uint32_t *const values[3] = { &needs->apps_drivers, &needs->drivers_firmware, &needs->firmware_drivers };
+    const char *end = text + length;
+    needs->apps_drivers = needs->drivers_firmware = needs->firmware_drivers = 0;
+    while (text < end) {
+        const char *line = text;
+        char number[16] = "";
+        while (text < end && *text != '\n') text++;
+        for (int i = 0; i < 3; i++) {
+            const size_t n = str_len(keys[i]);
+            if ((size_t)(text - line) > n && mem_eq(line, keys[i], n)) {
+                for (size_t k = 0; k + 1 < sizeof number && line + n + k < text; k++) { number[k] = line[n + k]; number[k + 1] = 0; }
+                *values[i] = version_number(number);
+            }
+        }
+        if (text < end) text++;
+    }
+}
+
+/* The parts to update besides the ones asked for (wanted, P_ bits), so that what is installed afterwards
+   works together. firmware/drivers: the versions installed now, 0 if not known; a part that is updated has
+   the version of the release, which satisfies the release's own needs. Drivers of an unknown version are
+   taken to be as old as the firmware: a card is made from one release. */
+static unsigned also_needed(unsigned wanted, const struct needs *needs, uint32_t firmware, uint32_t drivers)
+{
+    unsigned parts = wanted;
+    if (!drivers) drivers = firmware;
+    for (int pass = 0; pass < 2; pass++) {
+        if ((parts & P_APPS) && !(parts & P_DRIVERS) && drivers < needs->apps_drivers) parts |= P_DRIVERS;
+        if ((parts & P_FIRMWARE) && !(parts & P_DRIVERS) && drivers < needs->firmware_drivers) parts |= P_DRIVERS;
+        if ((parts & P_DRIVERS) && !(parts & P_FIRMWARE) && firmware < needs->drivers_firmware) parts |= P_FIRMWARE;
+    }
+    return parts & ~wanted;
 }
 
 /* ------------------------------------------------------------------ the boot ROM with a new minirom */
@@ -305,7 +460,57 @@ int main(int argc, char **argv)
         const char *ok = "HTTP/1.0 200 OK\r\nContent-Type: a\r\n\r\nX";
         CHECK("200", http_header(ok, strlen(ok), &status, loc, sizeof loc, &body) && status == 200 && !loc[0] && ok[body] == 'X');
     }
-    puts(failed ? "FAIL" : "PASS AmiPi603Update: SHA-256, release parsing, boot ROM rebuild, URL and HTTP header");
+    {
+        struct needs n;
+        const char *req = "; comment\napps needs drivers 0.3.1\ndrivers needs firmware 0.3.0\r\nfirmware needs drivers 0.2.6\nother line\n";
+        CHECK("versions", version_number("v0.3.1") == 0x000301 && version_number("0.2.10") == 0x00020a
+              && version_number("1.0.0\n") == 0x010000 && !version_number("unknown") && !version_number("0.3")
+              && !version_number("0.3.1x") && !version_number("") && !version_number("0.300.1"));
+        parse_needs(req, strlen(req), &n);
+        CHECK("needs read", n.apps_drivers == 0x000301 && n.drivers_firmware == 0x000300 && n.firmware_drivers == 0x000206);
+        parse_needs("apps needs drivers", 18, &n);
+        CHECK("cut file needs nothing", !n.apps_drivers && !n.drivers_firmware && !n.firmware_drivers);
+        parse_needs(req, strlen(req), &n);
+        CHECK("all current: nothing more", !also_needed(P_APPS, &n, 0x000301, 0x000301) && !also_needed(P_DRIVERS, &n, 0x000300, 0x000300)
+              && !also_needed(P_FIRMWARE, &n, 0x000300, 0x000206));
+        CHECK("programs need newer drivers", also_needed(P_APPS, &n, 0x000300, 0x000300) == P_DRIVERS);
+        CHECK("programs need drivers, drivers need firmware", also_needed(P_APPS, &n, 0x000207, 0x000207) == (P_DRIVERS | P_FIRMWARE));
+        CHECK("drivers need newer firmware", also_needed(P_DRIVERS, &n, 0x000207, 0x000300) == P_FIRMWARE);
+        CHECK("firmware needs newer drivers", also_needed(P_FIRMWARE, &n, 0x000300, 0x000205) == P_DRIVERS);
+        CHECK("unknown drivers count as the firmware's", !also_needed(P_FIRMWARE, &n, 0x000300, 0)
+              && also_needed(P_APPS, &n, 0x000300, 0) == P_DRIVERS && !also_needed(P_APPS, &n, 0x000301, 0));
+        CHECK("nothing known: everything", also_needed(P_APPS, &n, 0, 0) == (P_DRIVERS | P_FIRMWARE));
+        CHECK("asked for all: nothing more", !also_needed(P_APPS | P_DRIVERS | P_FIRMWARE, &n, 0, 0));
+        memset(&n, 0, sizeof n);
+        CHECK("release without needs", !also_needed(P_APPS, &n, 0, 0));
+    }
+    {
+        static const char file[] = "junk $VER: \0 more $VER: PiWiFi 1.10 (22.12.2026)\0 tail", none[] = "no version $VER: x";
+        static const char req[] = "; note\napps needs drivers 0.3.1\nprogram PiWiFi 1.10 SYS:Utilities/PiWiFi\nprogram PiMon 2.0 SYS:C/PiMon\r\n"
+                                  "program Old 3.0\nprogram wifistatus one SYS:C/wifistatus\nprogram Bad 1.0 SYS:C/a b\n"
+                                  "program Worse 1.0 SYS:C/#?\nprogram New-Tool 1.2 Work:Tools/New-Tool";
+        const char *j = "[{\"tag_name\":\"v0.3.1\",\"assets\":[{\"name\":\"AmiPi603-0.3.1-pal.zip\",\"digest\":\"sha256:"
+            "1111111111111111111111111111111111111111111111111111111111111111\",\"browser_download_url\":\"https://x/p\"},"
+            "{\"name\":\"AmiPi603.req\",\"digest\":\"sha256:"
+            "2222222222222222222222222222222222222222222222222222222222222222\",\"browser_download_url\":\"https://x/r\"}]}]";
+        char v[16], names[PROGRAMS][32], there[PROGRAMS][16], paths[PROGRAMS][64], have[PROGRAMS][16] = { "1.9", "", "1.2" };
+        char many[PROGRAMS * 24 + 64] = "";
+        for (int i = 0; i < PROGRAMS + 2; i++) strcat(many, "program P 1.0 SYS:C/P\n");
+        CHECK("program versions", program_number("1.10") == 0x1000a && program_number("1.9") < program_number("1.10")
+              && !program_number("1") && !program_number("1.") && !program_number("1.2.3") && !program_number("") && !program_number("v1.2"));
+        CHECK("version in a file", file_version((const uint8_t *)file, sizeof file, v, sizeof v) && !strcmp(v, "1.10"));
+        CHECK("file without a version", !file_version((const uint8_t *)none, sizeof none - 1, v, sizeof v) && !v[0]);
+        CHECK("programs of a release: the list is the release's, odd lines are left out",
+              parse_programs(req, sizeof req - 1, names, there, paths) == 3
+              && !strcmp(names[0], "PiWiFi") && !strcmp(there[0], "1.10") && !strcmp(paths[0], "SYS:Utilities/PiWiFi")
+              && !strcmp(names[1], "PiMon") && !strcmp(there[1], "2.0") && !strcmp(paths[1], "SYS:C/PiMon")
+              && !strcmp(names[2], "New-Tool") && !strcmp(there[2], "1.2") && !strcmp(paths[2], "Work:Tools/New-Tool"));
+        CHECK("newer: PiWiFi and PiMon (not installed), not the one that is current", newer_programs(3, have, there) == 3);
+        CHECK("no more programs than the table holds", parse_programs(many, strlen(many), names, there, paths) == PROGRAMS);
+        CHECK("release with the needs file", parse_release(j, strlen(j), "pal", &r) && !strcmp(r.req_url, "https://x/r")
+              && r.req_digest[0] == '2' && !strcmp(r.url, "https://x/p") && r.digest[0] == '1');
+    }
+    puts(failed ? "FAIL" : "PASS AmiPi603Update: SHA-256, release parsing, boot ROM rebuild, URL, HTTP header, needs of the parts, program versions");
     return failed;
 }
 
@@ -317,6 +522,7 @@ int main(int argc, char **argv)
 #include <dos/rdargs.h>
 #include <workbench/startup.h>
 #include <intuition/intuition.h>
+#include <intuition/gadgetclass.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/intuition.h>
@@ -607,17 +813,20 @@ static int update_firmware(const char *dir, const char *tag)
     return ok;
 }
 
-static int update_drivers(const char *dir, const char *tag)
+/* The release's own script installs the drivers, the programs or both. A release without AmiPi603.req
+   (before 0.3.1) has one script for everything, without PART. */
+static int update_system(const char *dir, const char *tag, int drv, int app, int parted)
 {
     BPTR lock = IDOS->Lock(IDOS, dir, SHARED_LOCK), old;
     int32 rc;
     if (!lock) return 0;
     old = IDOS->SetCurrentDir(IDOS, lock);
-    rc = shell("Execute Update-AmiPi603");
+    rc = shell(!parted || (drv && app) ? "Execute Update-AmiPi603" : drv ? "Execute Update-AmiPi603 PART=DRIVERS"
+                                                                        : "Execute Update-AmiPi603 PART=APPS");
     IDOS->SetCurrentDir(IDOS, old);
     IDOS->UnLock(IDOS, lock);
     if (rc) return 0;
-    IDOS->SetVar(IDOS, "AmiPi603/drivers", tag, -1, GVF_GLOBAL_ONLY | GVF_SAVE_VAR);
+    if (drv) IDOS->SetVar(IDOS, "AmiPi603/drivers", tag, -1, GVF_GLOBAL_ONLY | GVF_SAVE_VAR);
     return 1;
 }
 
@@ -664,6 +873,12 @@ static const char *video_standard(int32 pal, int32 ntsc)
 static struct release rel;
 static const char *mode;                /* "pal" or "ntsc" */
 static char firmware[32], drivers[32];
+static char program_name[PROGRAMS][32] = { "AmiPi603Update", "PiMon", "PiWiFi", "wifistatus", "Install-Amelinium" };
+static char program_path[PROGRAMS][64] = { "SYS:Utilities/AmiPi603Update", "SYS:Utilities/PiMon", "SYS:Utilities/PiWiFi", "SYS:C/wifistatus",
+                                           "SYS:Utilities/Install-Amelinium" };
+static int program_count = 5;
+static char have[PROGRAMS][16], there[PROGRAMS][16];    /* installed (from the file's $VER) and in the release; "" if none */
+static int force;                       /* FORCE: install just what was asked, whatever the release needs */
 static int ready;                       /* rel is valid */
 
 static void installed(void)
@@ -671,6 +886,12 @@ static void installed(void)
     const uint32_t release = monitor(0x84);
     size_t n;
     firmware[0] = drivers[0] = 0;
+    for (int i = 0; i < program_count; i++) {
+        uint8_t *file = load(program_path[i], &n);
+        have[i][0] = 0;
+        if (file) file_version(file, n, have[i], sizeof have[i]);
+        IExec->FreeVec(IExec, file);
+    }
     add(firmware, sizeof firmware, "unknown");
     add(drivers, sizeof drivers, "unknown");
     if (release) {
@@ -683,6 +904,33 @@ static void installed(void)
         IExec->FreeVec(IExec, v);
     }
     IDOS->GetVar(IDOS, "AmiPi603/drivers", drivers, sizeof drivers, GVF_GLOBAL_ONLY);
+}
+
+/* The release in dir needs more than was asked for: say what, and settle what is done. Returns the parts to
+   update (P_ bits), 0 to do nothing. */
+static unsigned settle(unsigned wanted, const struct needs *needs)
+{
+    const unsigned more = also_needed(wanted, needs, version_number(firmware), version_number(drivers));
+    char text[400] = "";
+    int answer;
+    if (!more) return wanted;
+    add(add(add(text, sizeof text, "Release "), sizeof text, rel.tag), sizeof text, ": ");
+    add(text, sizeof text, wanted & P_APPS ? "its programs" : wanted & P_DRIVERS ? "its drivers" : "its firmware");
+    add(text, sizeof text, more == (P_FIRMWARE | P_DRIVERS) ? " need newer firmware and drivers" :
+                           more == P_FIRMWARE ? " need newer firmware" : " need newer drivers");
+    add(add(add(add(add(text, sizeof text, " than the installed ones (firmware "), sizeof text, firmware), sizeof text,
+        ", drivers "), sizeof text, drivers), sizeof text, ").");
+    say(text, NULL);
+    if (force) { say("FORCE: installing only what was asked.", NULL); return wanted; }
+    if (out) {
+        say(more & P_FIRMWARE ? "Run AmiPi603Update ALL to update everything, or add FORCE." :
+                                "Run AmiPi603Update DRIVERS APPS to update both, or add FORCE.", NULL);
+        return 0;
+    }
+    add(text, sizeof text, more & P_FIRMWARE ? "\n\nUpdate the firmware and the drivers too?\n(Without them the new parts may do less, or not work.)"
+                                             : "\n\nUpdate the drivers too?\n(Without them the new programs may do less.)");
+    answer = ask(text, "Update those too|Only what I chose|Cancel");
+    return answer == 1 ? wanted | more : answer == 2 ? wanted : 0;
 }
 
 /* Network, the newest release (or the one named by tag) and the installed versions. 0: no usable release. */
@@ -702,13 +950,37 @@ static int prepare(const char *tag, int32 pal, int32 ntsc)
     json = fetch(url, &n, "application/vnd.github+json");
     ready = json && parse_release((char *)json, n, mode, &rel);
     IExec->FreeVec(IExec, json);
+    for (int i = 0; i < PROGRAMS; i++) there[i][0] = 0;
+    if (ready && rel.req_url[0]) {      /* the versions of its programs, before anything big is downloaded */
+        char hex[65];
+        uint8_t *req = fetch(rel.req_url, &n, "application/octet-stream");
+        if (req) {
+            sha_of(req, n, hex);
+            if (mem_eq(hex, rel.req_digest, 64)) {
+                static char names[PROGRAMS][32], versions[PROGRAMS][16], paths[PROGRAMS][64];
+                const int count = parse_programs((const char *)req, n, names, versions, paths);
+                if (count) {            /* the release's list replaces the one known so far */
+                    mem_copy(program_name, names, sizeof names);
+                    mem_copy(program_path, paths, sizeof paths);
+                    mem_copy(there, versions, sizeof versions);
+                    program_count = count;
+                    installed();
+                }
+            }
+            IExec->FreeVec(IExec, req);
+        }
+    }
     if (!ready) say("No usable release found.", NULL);
     return ready;
 }
 
-/* Download, check and unpack the release; then the drivers, the firmware or both. 1 if all that was asked worked. */
-static int perform(int fw, int drv)
+/* Download, check and unpack the release; then the parts asked for (programs: a mask of the ones to install).
+   1 if all that was asked worked. */
+static int perform(int fw, int drv, unsigned programs)
 {
+    int app = programs != 0;
+    struct needs needs = { 0, 0, 0 };
+    int parted = 0;
     char dir[96] = WORK "/", zipname[160] = WORK "/", hex[65];
     uint8_t *zip;
     size_t n;
@@ -734,9 +1006,29 @@ static int perform(int fw, int drv)
     add(add(add(add(dir, sizeof dir, "AmiPi603-"), sizeof dir, rel.version), sizeof dir, "-"), sizeof dir, mode);
     if (!ok || !exists(dir)) { say("Cannot unpack the release.", NULL); return 0; }
     say("Release checked (SHA-256) and unpacked.", NULL);
-    if (drv) {
-        say("Updating the drivers ...", NULL);
-        if (!update_drivers(dir, rel.tag)) { say("The driver update failed.", NULL); ok = 0; }
+    {
+        char name[128] = "";
+        size_t length = 0;
+        uint8_t *req = load(add(add(name, sizeof name, dir), sizeof name, "/AmiPi603.req"), &length);
+        unsigned parts;
+        if (req) { parse_needs((const char *)req, length, &needs); parted = 1; IExec->FreeVec(IExec, req); }
+        if (app && !drv && !parted) {
+            say("This release has no separate programs: they come with its drivers. Nothing changed.", NULL);
+            return 0;
+        }
+        parts = fw || drv || app ? settle((fw ? P_FIRMWARE : 0) | (drv ? P_DRIVERS : 0) | (app ? P_APPS : 0), &needs) : 0;
+        if ((fw || drv || app) && !parts) { say("Nothing changed.", NULL); return 0; }
+        fw = (parts & P_FIRMWARE) != 0; drv = (parts & P_DRIVERS) != 0; app = (parts & P_APPS) != 0;
+    }
+    /* The script installs the programs it finds in the folder: the ones not chosen go from this working copy */
+    for (int i = 0; app && i < program_count; i++)
+        if (!(programs >> i & 1)) {
+            char name[128] = "";
+            IDOS->Delete(IDOS, add(add(add(name, sizeof name, dir), sizeof name, "/"), sizeof name, program_name[i]));
+        }
+    if (drv || app) {
+        say(drv && app ? "Updating the drivers and the programs ..." : drv ? "Updating the drivers ..." : "Updating the programs ...", NULL);
+        if (!update_system(dir, rel.tag, drv, app, parted)) { say("The update of the system files failed.", NULL); ok = 0; }
     }
     if (fw && ok) {
         say("Updating the firmware on the card ...", NULL);
@@ -745,37 +1037,68 @@ static int perform(int fw, int drv)
     if ((fw || drv) && ok) {
         IDOS->SetVar(IDOS, "AmiPi603/Pending", rel.tag, -1, GVF_GLOBAL_ONLY | GVF_SAVE_VAR);
         say("Done. Switch the Amiga off and on to use the new version.", NULL);
-    } else if (fw || drv) say("The update did not complete. Nothing half written was left in use.", NULL);
+    } else if (app && ok) say("Done. The programs are new from their next start; no restart is needed.", NULL);
+    else if (fw || drv || app) say("The update did not complete. Nothing half written was left in use.", NULL);
     return ok;
 }
 
 /* ---- the window */
 
-enum { LOG_LINES = 9, LOG_CHARS = 80, B_FIRMWARE = 1, B_DRIVERS, B_BOTH, B_QUIT };
+enum { LOG_LINES = 6, LOG_CHARS = 80, HEAD = 3, BUTTONS = 5, B_FIRMWARE = 1, B_DRIVERS, B_APPS, B_ALL, B_QUIT, B_CHECK = 10 };
 static struct Window *win;
+static struct Gadget *check[PROGRAMS];
 static char log_text[LOG_LINES][LOG_CHARS + 1];
-static int text_left, text_top, line_h, log_top, text_w;
+static int text_left, text_top, line_h, table_top, log_top, text_w, col_name, col_have, col_there;
+
+/* One line of text in its own cleared box */
+static void put(int x, int y, int w, const char *s)
+{
+    struct RastPort *rp = win->RPort;
+    struct TextExtent te;
+    IGraphics->SetAPen(IGraphics, rp, 0);
+    IGraphics->RectFill(IGraphics, rp, x, y, x + w - 1, y + line_h - 1);
+    IGraphics->SetAPen(IGraphics, rp, 1);
+    IGraphics->SetDrMd(IGraphics, rp, JAM1);
+    IGraphics->Move(IGraphics, rp, x, y + rp->TxBaseline);
+    IGraphics->Text(IGraphics, rp, s, IGraphics->TextFit(IGraphics, rp, s, str_len(s), &te, NULL, 1, w, line_h + 1));
+}
 
 static void draw(void)
 {
-    struct RastPort *rp = win->RPort;
-    char line[3][LOG_CHARS + 1] = { "Newest release: ", "Installed firmware: ", "Installed drivers: " };
+    char line[HEAD][LOG_CHARS + 1] = { "Newest release: ", "Installed firmware: ", "Installed drivers: " };
+    const int right = text_left + text_w;
     if (ready) add(add(add(add(line[0], sizeof line[0], rel.tag), sizeof line[0], " ("), sizeof line[0], mode), sizeof line[0], ")");
     else add(line[0], sizeof line[0], "not known yet");
     add(line[1], sizeof line[1], firmware);
     add(line[2], sizeof line[2], drivers);
-    IGraphics->SetAPen(IGraphics, rp, 0);
-    IGraphics->RectFill(IGraphics, rp, text_left, text_top, text_left + text_w - 1, text_top + 3 * line_h - 1);
-    IGraphics->RectFill(IGraphics, rp, text_left, log_top, text_left + text_w - 1, log_top + LOG_LINES * line_h - 1);
-    IGraphics->SetAPen(IGraphics, rp, 1);
-    IGraphics->SetDrMd(IGraphics, rp, JAM1);
-    for (int i = 0; i < 3 + LOG_LINES; i++) {
-        const char *s = i < 3 ? line[i] : log_text[i - 3];
-        struct TextExtent te;
-        const uint32_t fit = IGraphics->TextFit(IGraphics, rp, s, str_len(s), &te, NULL, 1, text_w, line_h + 1);
-        IGraphics->Move(IGraphics, rp, text_left, (i < 3 ? text_top + i * line_h : log_top + (i - 3) * line_h) + rp->TxBaseline);
-        IGraphics->Text(IGraphics, rp, s, fit);
+    for (int i = 0; i < HEAD; i++) put(text_left, text_top + i * line_h, text_w, line[i]);
+    put(col_name, table_top, col_have - col_name, "Program");
+    put(col_have, table_top, col_there - col_have, "Installed");
+    put(col_there, table_top, right - col_there, "On GitHub");
+    for (int i = 0; i < PROGRAMS; i++) {
+        const int y = table_top + (i + 1) * line_h;
+        if (i >= program_count) { put(col_name, y, right - col_name, ""); continue; }
+        put(col_name, y, col_have - col_name, program_name[i]);
+        put(col_have, y, col_there - col_have, have[i][0] ? have[i] : exists(program_path[i]) ? "no version" : "not installed");
+        put(col_there, y, right - col_there, !ready ? "" : there[i][0] ? there[i] : "-");
     }
+    for (int i = 0; i < LOG_LINES; i++) put(text_left, log_top + i * line_h, text_w, log_text[i]);
+}
+
+/* Tick the programs that are newer in the release; the user changes the ticks as they like */
+static void mark(void)
+{
+    const unsigned mask = newer_programs(program_count, have, there);
+    for (int i = 0; i < PROGRAMS; i++) {    /* the boxes of the empty lines cannot be ticked */
+        struct TagItem tags[] = { { GTCB_Checked, mask >> i & 1 }, { GA_Disabled, i >= program_count }, { TAG_DONE, 0 } };
+        IGadTools->GT_SetGadgetAttrsA(IGadTools, check[i], win, NULL, tags);
+    }
+}
+static unsigned ticked(void)
+{
+    unsigned mask = 0;
+    for (int i = 0; i < program_count; i++) if (check[i]->Flags & GFLG_SELECTED) mask |= 1u << i;
+    return mask;
 }
 
 static void say(const char *a, const char *b)
@@ -802,36 +1125,49 @@ static void busy(int on)
 
 static int gui(void)
 {
-    static const char *const labels[4] = { "Update firmware", "Update drivers", "Update both", "Quit" };
+    static const char *const labels[BUTTONS] = { "Update firmware", "Update drivers", "Update ticked", "Update all", "Quit" };
     struct Screen *scr = IIntuition->LockPubScreen(IIntuition, NULL);
     struct Gadget *list = NULL, *g;
     struct NewGadget ng = { 0 };
-    struct TagItem none[] = { { TAG_DONE, 0 } };
+    struct TagItem none[] = { { TAG_DONE, 0 } }, scaled[] = { { GTCB_Scaled, TRUE }, { TAG_DONE, 0 } };
     APTR vi;
     int quit = 0, bw, bh, width, height;
     if (!scr) return 0;
     vi = IGadTools->GetVisualInfoA(IGadTools, scr, none);
     line_h = scr->RastPort.TxHeight + 3;
-    bw = IGraphics->TextLength(IGraphics, &scr->RastPort, "Update firmware", 15) + 24;
+    bw = IGraphics->TextLength(IGraphics, &scr->RastPort, "Update programs", 15) + 24;
     bh = scr->RastPort.TxHeight + 10;
-    text_w = 4 * bw + 3 * 8;
+    text_w = BUTTONS * bw + (BUTTONS - 1) * 8;
     if (text_w < 64 * scr->RastPort.TxWidth) text_w = 64 * scr->RastPort.TxWidth;
     text_left = scr->WBorLeft + 10;
     text_top = scr->WBorTop + scr->RastPort.TxHeight + 1 + 8;
-    log_top = text_top + 3 * line_h + 8 + bh + 10;
+    table_top = text_top + HEAD * line_h + 8;
+    col_name = text_left + line_h + 4 + 8;
+    col_have = col_name + 18 * scr->RastPort.TxWidth;
+    col_there = col_have + 16 * scr->RastPort.TxWidth;
+    log_top = table_top + (1 + PROGRAMS) * line_h + 8 + bh + 10;
     width = text_left + text_w + 10 + scr->WBorRight;
     height = log_top + LOG_LINES * line_h + 8 + scr->WBorBottom;
     g = IGadTools->CreateContext(IGadTools, &list);
     ng.ng_VisualInfo = vi;
     ng.ng_TextAttr = scr->Font;
-    ng.ng_TopEdge = text_top + 3 * line_h + 8;
-    ng.ng_Width = (text_w - 3 * 8) / 4;
+    ng.ng_TopEdge = table_top + (1 + PROGRAMS) * line_h + 8;
+    ng.ng_Width = (text_w - (BUTTONS - 1) * 8) / BUTTONS;
     ng.ng_Height = bh;
-    for (int i = 0; i < 4 && g; i++) {
+    for (int i = 0; i < BUTTONS && g; i++) {
         ng.ng_LeftEdge = text_left + i * (ng.ng_Width + 8);
         ng.ng_GadgetText = (STRPTR)labels[i];
         ng.ng_GadgetID = i + 1;
         g = IGadTools->CreateGadgetA(IGadTools, BUTTON_KIND, g, &ng, none);
+    }
+    ng.ng_GadgetText = NULL;
+    ng.ng_LeftEdge = text_left;
+    ng.ng_Width = line_h + 4;
+    ng.ng_Height = line_h - 1;
+    for (int i = 0; i < PROGRAMS && g; i++) {
+        ng.ng_TopEdge = table_top + (1 + i) * line_h;
+        ng.ng_GadgetID = B_CHECK + i;
+        g = check[i] = IGadTools->CreateGadgetA(IGadTools, CHECKBOX_KIND, g, &ng, scaled);
     }
     if (vi && g) {
         struct TagItem tags[] = {
@@ -849,7 +1185,8 @@ static int gui(void)
         installed();
         draw();
         busy(1);
-        if (prepare(NULL, 0, 0)) say("Ready. Choose what to update.", NULL);
+        if (prepare(NULL, 0, 0)) say("Ready. Tick the programs you want and choose what to update.", NULL);
+        mark();
         busy(0);
         draw();
         while (!quit) {
@@ -864,10 +1201,14 @@ static int gui(void)
                     IGadTools->GT_BeginRefresh(IGadTools, win);
                     draw();
                     IGadTools->GT_EndRefresh(IGadTools, win, TRUE);
-                } else if (id) {
+                } else if (id == B_APPS && !ticked()) say("No program is ticked.", NULL);
+                else if (id && id < B_CHECK) {
                     busy(1);
-                    if (ready || prepare(NULL, 0, 0)) perform(id != B_DRIVERS, id != B_FIRMWARE);
+                    if (ready || prepare(NULL, 0, 0))
+                        perform(id == B_FIRMWARE || id == B_ALL, id == B_DRIVERS || id == B_ALL,
+                                id == B_ALL ? ALL_PROGRAMS : id == B_APPS ? ticked() : 0);
                     installed();
+                    mark();
                     busy(0);
                     draw();
                     /* clicks made while it worked are not for a second update */
@@ -886,7 +1227,7 @@ static int gui(void)
 
 int32 _start(STRPTR args, int32 length, struct ExecBase *sys)
 {
-    enum { A_FIRMWARE, A_DRIVERS, A_ALL, A_CHECK, A_PAL, A_NTSC, A_TAG, A_DOWNLOAD, A_COUNT };
+    enum { A_FIRMWARE, A_DRIVERS, A_ALL, A_CHECK, A_PAL, A_NTSC, A_TAG, A_DOWNLOAD, A_APPS, A_FORCE, A_PROGRAM, A_COUNT };
     struct Process *me;
     struct WBStartup *wb = NULL;
     struct Library *dos, *intuition, *gadtools, *graphics;
@@ -908,21 +1249,36 @@ int32 _start(STRPTR args, int32 length, struct ExecBase *sys)
         nil = IDOS->Open(IDOS, "NIL:", MODE_NEWFILE);
         if (!wb) {
             out = IDOS->Output(IDOS);
-            rd = IDOS->ReadArgs(IDOS, "FIRMWARE/S,DRIVERS/S,ALL/S,CHECK/S,PAL/S,NTSC/S,TAG/K,DOWNLOAD/S", arg, NULL);
+            rd = IDOS->ReadArgs(IDOS, "FIRMWARE/S,DRIVERS/S,ALL/S,CHECK/S,PAL/S,NTSC/S,TAG/K,DOWNLOAD/S,APPS/S,FORCE/S,PROGRAM/K", arg, NULL);
             if (!rd) IDOS->PrintFault(IDOS, IDOS->IoErr(IDOS), "AmiPi603Update");
         }
-        if (wb || (rd && !arg[A_FIRMWARE] && !arg[A_DRIVERS] && !arg[A_ALL] && !arg[A_CHECK] && !arg[A_DOWNLOAD] && !arg[A_TAG])) {
+        force = arg[A_FORCE] != 0;
+        if (wb || (rd && !arg[A_FIRMWARE] && !arg[A_DRIVERS] && !arg[A_APPS] && !arg[A_ALL] && !arg[A_CHECK] && !arg[A_DOWNLOAD] && !arg[A_TAG] && !arg[A_PROGRAM])) {
             out = 0;
             rc = gui() ? 0 : 10;
         } else if (rd) {            /* from a Shell with a job named: no window */
             rc = 10;
             if (prepare((const char *)arg[A_TAG], arg[A_PAL], arg[A_NTSC])) {
                 const int fw = arg[A_FIRMWARE] || arg[A_ALL], drv = arg[A_DRIVERS] || arg[A_ALL];
-                char text[200] = "Newest release: ";
+                unsigned programs = arg[A_APPS] || arg[A_ALL] ? ALL_PROGRAMS : 0;
+                int known = !arg[A_PROGRAM];
+                char text[160] = "Newest release: ";
+                for (int i = 0; i < program_count && arg[A_PROGRAM]; i++) {      /* PROGRAM=PiWiFi: that one only */
+                    const char *a = (const char *)arg[A_PROGRAM], *b = program_name[i];
+                    while (*a && (*a | 32) == (*b | 32)) { a++; b++; }
+                    if (!*a && !*b) { programs |= 1u << i; known = 1; }
+                }
                 add(add(add(add(add(add(add(text, sizeof text, rel.tag), sizeof text, " ("), sizeof text, mode), sizeof text,
                     ")\nInstalled firmware: "), sizeof text, firmware), sizeof text, "\nInstalled drivers: "), sizeof text, drivers);
                 say(text, NULL);
-                rc = arg[A_CHECK] || perform(fw, drv) ? 0 : 10;
+                for (int i = 0; i < program_count; i++) {
+                    text[0] = 0;
+                    add(add(add(add(text, sizeof text, program_name[i]), sizeof text, ": installed "), sizeof text,
+                        have[i][0] ? have[i] : exists(program_path[i]) ? "no version" : "not installed"), sizeof text, ", on GitHub ");
+                    say(text, there[i][0] ? there[i] : "-");
+                }
+                if (!known) say("No such program: ", (const char *)arg[A_PROGRAM]);
+                rc = known && (arg[A_CHECK] || perform(fw, drv, programs)) ? 0 : 10;
             }
         }
         if (rd) IDOS->FreeArgs(IDOS, rd);

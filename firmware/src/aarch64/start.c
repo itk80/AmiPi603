@@ -1286,7 +1286,7 @@ void boot(void *dtree)
        A rejected suffix still allows the first 1 MiB to boot; Wi-Fi stays off. */
     if (globals.blizzard_ppc && initramfs_loc && initramfs_size >= WIFI_ROM_SIZE)
     {
-#ifdef BCM2712
+#if defined(BCM2712) && !PI5_WIFI
         /* Pi 4 containers may include an optional radio payload after the flash. */
         initramfs_size = WIFI_ROM_SIZE;
 #else
@@ -2001,6 +2001,12 @@ void boot(void *dtree)
 
     platform_post_init();
 
+#if defined(BCM2712) && PI5_WIFI
+    if (dt_find_property(dt_find_node("/emu68"), "wifi-selftest")) {
+        void WiFiSelfTest(void);
+        WiFiSelfTest();
+    }
+#endif
 #if defined(RASPI) && !defined(BCM2712)
     /* Test: bring up the WiFi chip of the Pi now and report it on the console */
     if (dt_find_property(dt_find_node("/emu68"), "wifi-selftest")) {

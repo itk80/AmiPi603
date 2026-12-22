@@ -1491,6 +1491,8 @@ static int write_report(struct DOSIFace *d, const char *name)
     return 0;
 }
 
+static const char version[] __attribute__((used)) = "$VER: PiMon 1.0 (22.12.2026)";
+
 int _start(char *args, int arg_length, struct ExecBase *sys)
 {
     struct ExecIFace *e = (struct ExecIFace *)sys->MainInterface;
