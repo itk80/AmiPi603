@@ -302,7 +302,10 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
         list(APPEND TARGET_FILES src/raspi/rc.c)
         set_source_files_properties(src/usb/usb_pcie.c src/usb/usb_xhci.c src/usb/usb_storage.c
             src/usb/usb_port.c src/usb/usb_dt.c src/usb/usb_diag.c src/usb/usb_mailbox.c src/usb/usb_pi.c
+            src/usb/usb_dwc2.c
             PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-builtin")
+        # Compute Module 4: the USB socket of the carrier is the DWC2 of the SoC
+        add_compile_definitions(PPC_USB_DWC2=1)
         list(APPEND TARGET_FILES src/raspi/hdmi_audio.c src/raspi/hdmi_audio_signal.c src/raspi/hdmi_audio_dma.c)
         list(APPEND TARGET_FILES src/raspi/paula_model.c src/raspi/paula_filter.c src/raspi/paula_hdmi.c src/raspi/audio_perf.c)
         set_source_files_properties(src/raspi/paula_model.c src/raspi/paula_filter.c src/raspi/paula_hdmi.c src/raspi/audio_perf.c
@@ -349,9 +352,12 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
             src/bcm2712/ppc_ethernet.c
             src/bcm2712/ppc_usb_probe.c
             src/bcm2712/ppc_usb.c
+            src/usb/usb_dwc2.c
             src/raspi/topaz.c
         )
-        set_source_files_properties(src/bcm2712/ppc_usb.c src/usb/usb_xhci.c
+        # The USB 2.0 port of a Compute Module 5 (DWC2) beside the two RP1 xHCI
+        add_compile_definitions(PPC_USB_DWC2=1)
+        set_source_files_properties(src/bcm2712/ppc_usb.c src/usb/usb_xhci.c src/usb/usb_dwc2.c
             src/usb/usb_storage.c src/usb/usb_port.c
             PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only;-fno-builtin")
         include_directories(src/bcm2712)
@@ -452,6 +458,7 @@ if (${VARIANT} IN_LIST SUPPORTED_VARIANTS)
                     src/usb/usb_diag.c
                     src/usb/usb_mailbox.c
                     src/usb/usb_pi.c
+                    src/usb/usb_dwc2.c
                 )
             endif()
             list(APPEND BASE_FILES

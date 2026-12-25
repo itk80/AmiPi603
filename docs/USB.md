@@ -1,4 +1,9 @@
-# Pi USB storage
+# Pi USB storage, keyboards, mice and hubs
+
+From 0.4.0: USB hubs (also a hub behind a hub), USB keyboards and USB mice. A keyboard and a mouse are shown to the
+Amiga as its own keyboard and mouse, so they need no driver and work beside the Amiga's own. Boot protocol only: no
+wheel and no extra keys. A USB 3 hub is used as a USB 2.0 hub. Storage is read and write on every supported Pi; on a
+board made for a Compute Module the one USB socket (USB 2.0, the controller of the module itself) is used.
 
 The Pi 4 USB-A ports are handled by the ARM PCIe/VL805/xHCI/Bulk-Only backend.
 AmigaOS sees `amigappc-usb.device`, a native removable block device. This is not

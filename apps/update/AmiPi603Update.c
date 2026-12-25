@@ -23,7 +23,7 @@
 #include <stddef.h>
 
 #define REPO        "itk80/AmiPi603"
-#define VERSION_TAG "$VER: AmiPi603Update 1.2 (22.12.2026)"
+#define VERSION_TAG "$VER: AmiPi603Update 1.3 (25.12.2026)"
 #define ROM_SIZE    (1024 * 1024)
 #define KICK_SIZE   (512 * 1024)
 
@@ -377,6 +377,23 @@ static int http_header(const char *reply, size_t n, int *status, char *location,
     return 1;
 }
 
+/* Why a file written to the card did not read back as written, and what to do: read = 0 (could not be read),
+   else wrote and got bytes, the contents differing when the sizes agree. The old file is still in place. */
+static char *readback_text(char *out, size_t max, const char *name, int read, uint32_t wrote, uint32_t got)
+{
+    out[0] = 0;
+    add(add(out, max, name), max, read ? wrote != got ? ": wrote " : " reads back with other contents"
+                                       : " cannot be read back");
+    if (read && wrote != got) {
+        add(add_num(out, max, wrote), max, " bytes, read back ");
+        add(add_num(out, max, got), max, ".\nThe card's boot partition is probably full: delete old .prev files and "
+            "other copies of the firmware there, then update again.");
+    } else {
+        add(out, max, ".\nThe card may be failing: update again, and if this repeats, make a new card.");
+    }
+    return add(out, max, "\nNothing was replaced: the installed file is unchanged.");
+}
+
 #ifdef UPDATE_TEST
 /* ------------------------------------------------------------------ host test */
 #include <stdio.h>
@@ -451,6 +468,13 @@ int main(int argc, char **argv)
           && !strcmp(host, "api.github.com") && !strcmp(split_url("https://api.github.com/repos/x?y=1", host, sizeof host), "/repos/x?y=1"));
     CHECK("http refused", !split_url("http://a/b", host, sizeof host));
     host[0] = 0;
+    {
+        char why[400];
+        CHECK("read back: short", strstr(readback_text(why, sizeof why, "rom.new", 1, 524288, 4096), "rom.new: wrote 524288 bytes, read back 4096.")
+              && strstr(why, "probably full") && strstr(why, "unchanged"));
+        CHECK("read back: contents", strstr(readback_text(why, sizeof why, "rom.new", 1, 8, 8), "other contents") && strstr(why, "failing"));
+        CHECK("read back: unreadable", strstr(readback_text(why, sizeof why, "rom.new", 0, 8, 0), "cannot be read back") && !strstr(why, "full"));
+    }
     CHECK("number text", !strcmp(add_num(add(host, sizeof host, "n="), sizeof host, 258047), "n=258047"));
     {
         const char *h = "HTTP/1.1 302 Found\r\nServer: x\r\nLocation: https://release-assets.githubusercontent.com/a?b=c\r\n\r\nbody";
@@ -728,7 +752,13 @@ static int replace(const char *name, const uint8_t *data, size_t n)
     if (!save(fresh, data, n)) { say("Cannot write ", fresh); return 0; }
     back = load(fresh, &m);
     if (back) { sha_of(back, m, got); IExec->FreeVec(IExec, back); }
-    if (!back || m != n || !mem_eq(want, got, 64)) { say("Read back differs: ", fresh); IDOS->Delete(IDOS, fresh); return 0; }
+    if (!back || m != n || !mem_eq(want, got, 64)) {
+        char why[400];
+        say("Not installed: ", name);
+        ask(readback_text(why, sizeof why, fresh, back != NULL, n, m), "OK");   /* several lines: a requester */
+        IDOS->Delete(IDOS, fresh);
+        return 0;
+    }
     IDOS->Delete(IDOS, prev);
     if (exists(name) && !IDOS->Rename(IDOS, name, prev)) { say("Cannot rename ", name); return 0; }
     if (!IDOS->Rename(IDOS, fresh, name)) { say("Cannot rename ", fresh); return 0; }

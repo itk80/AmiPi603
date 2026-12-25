@@ -91,12 +91,13 @@ static bool wait_bit(unsigned reg, unsigned mask, unsigned want)
     return false;
 }
 
-/* Both Pi 5 DTBs specify Clause 22 PHY address 1. */
+/* Clause 22 PHY address: 1 in both Pi 5 DTBs, 0 in the Compute Module 5 DTBs. Chosen by the ID probe at start. */
+static unsigned phy_address = 1;
 static int mdio(unsigned reg, int data)
 {
     if (!wait_bit(NSR, 4, 4)) return -1;
     put(MAN, (data < 0 ? 0x60000000u : 0x50000000u | (unsigned)data) |
-             (1 << 23) | (reg << 18) | (2 << 16));
+             (phy_address << 23) | (reg << 18) | (2 << 16));
     if (!wait_bit(NSR, 4, 4)) return -1;
     return get(MAN) & 0xffff;
 }
@@ -166,6 +167,10 @@ int pi5_eth_init(void)
     put(NCR, MPE);
     publish(stage, 4);
     int phy = mdio(2, -1);
+    if (phy == 0 || phy == 0xffff) {            /* the bus answers, nobody at this address: the other board family */
+        phy_address ^= 1;
+        phy = mdio(2, -1);
+    }
     if (phy <= 0 || phy == 0xffff) return 0;
     int bmcr = mdio(0, -1);
     if (bmcr < 0 || bmcr == 0xffff) return 0;

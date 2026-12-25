@@ -21,7 +21,10 @@ static inline bool consoleFormat(const char *fmt)
         "[PI5] ", "[BCM2712] ", "[BCM2712-ERR] ", "[ETH] ", "[FAN] ",
         "[HKEEP] ", "[V3D] BCM2712 ", "[V3D] UNSUPPORTED ", "[SD] fail ",
         "[RTG] Pi 5 ", "[RTG] %dx%d", "[BPPC] RESET ", "[BPPC] MapROM ",
-        "[BPPC] WARNING: ", "[HDMI] Pi 5 ", "[PPC-HEARTBEAT] ", "[HOST-FAULT] "
+        "[BPPC] WARNING: ", "[HDMI] Pi 5 ", "[PPC-HEARTBEAT] ", "[HOST-FAULT] ",
+#if PI5_WATCH_EARLY
+        "[BPPC] ", "[PPC] ", "[SD] ", "[BOOT] ",     /* boot diagnosis: the board, the PPC, the card */
+#endif
     };
     if (*fmt != '[') return false;
     for (unsigned i=0; i<sizeof(prefixes)/sizeof(*prefixes); ++i) {

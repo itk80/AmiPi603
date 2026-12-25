@@ -41,6 +41,14 @@ static int nextTrb(struct Model* m, uint64_t* address, unsigned* cycle, uint8_t*
     }
     assert(!"link loop"); return 0;
 }
+static struct ModelDevice* childOf(struct Model* m, struct ModelDevice* hub, unsigned port)
+{
+    for (unsigned i = 0; i < MODEL_DEVICES; i++) {
+        if (m->dev[i].parent == (unsigned)(hub - m->dev) + 1 && m->dev[i].hub_port == port) { return &m->dev[i]; }
+    }
+    return 0;
+}
+static struct ModelDevice* parentOf(struct Model* m, struct ModelDevice* d) { return d->parent ? &m->dev[d->parent - 1] : 0; }
 static void commands(struct Model* m)
 {
     uint8_t* t;
@@ -53,12 +61,14 @@ static void commands(struct Model* m)
             assert(!slot && !ep && !p); /* No Op Command */
         }
         else if (type == 9) {
-            for (slot = 1; slot <= 8 && (m->allocated & 1u << slot); slot++) {}
-            assert(slot <= 8); m->allocated |= 1u << slot;
+            unsigned most = m->registers[1] & 255; assert(most <= MODEL_SLOTS);
+            for (slot = 1; slot <= most && (m->allocated & 1u << slot); slot++) {}
+            assert(slot <= most); m->allocated |= 1u << slot;
         } else {
-            assert(slot && slot <= 8 && (m->allocated & 1u << slot));
+            assert(slot && slot <= MODEL_SLOTS && (m->allocated & 1u << slot));
             if (type == 10) {
                 m->allocated &= ~(1u << slot); memset(m->ep[slot], 0, sizeof(m->ep[slot]));
+                m->dev[m->slots[slot]].int_at[0] = m->dev[m->slots[slot]].int_at[1] = 0;
             } else if (type == 11 || type == 12 || type == 13) {
                 assert(!(p & 63)); uint8_t* ctx = memory(m, p, 4096);
                 unsigned stride = m->registers[16 / 4] & 4 ? 64 : 32;
@@ -70,14 +80,27 @@ static void commands(struct Model* m)
                     assert(add == 3); unsigned port = usbLe32(ctx + stride + 4) >> 16 & 255;
                     assert(port >= 1 && port <= 2);
                     unsigned route=usbLe32(ctx+stride)&0xfffff;
-                    unsigned device=route?route+1:port-1;
-                    assert(device<6 && (!route || (port==1 && route<=4 && m->dev[0].is_hub)));
+                    /* The route string names one hub port per tier, lowest nibble nearest the root. */
+                    struct ModelDevice* at=&m->dev[port-1];
+                    for(unsigned x=route;x;x>>=4) {
+                        assert((x&15) && at->is_hub && at->configured && at->slot);
+                        at=childOf(m,at,x&15);assert(at && at->connected);
+                    }
+                    assert(!at->parent==!route);
+                    unsigned tt=usbLe32(ctx+stride+8)&65535,expect=0;
                     if(route) {
                         assert(m->hub_configures && !(usbLe32(ctx+stride)&(1u<<25)));
                         assert(((usbLe32(ctx+stride+8)>>16)&3)==0); /* TTT belongs to the hub. */
-                        if(m->dev[device].speed==1)assert((usbLe32(ctx+stride+8)&65535)==(m->dev[0].slot|route<<8));
-                        else assert(!(usbLe32(ctx+stride+8)&65535));
+                        /* Low and full speed: the nearest high speed hub upstream and the port on it. */
+                        if(at->speed==1 || at->speed==2) {
+                            for(struct ModelDevice* c=at,*p=parentOf(m,at);p;c=p,p=parentOf(m,p))
+                                if(p->speed==3) {expect=p->slot | c->hub_port<<8;break;}
+                        }
+                        assert(tt==expect);
                     }
+                    assert(((usbLe32(ctx+stride)>>20)&15)==at->speed);
+                    unsigned device=(unsigned)(at-m->dev);
+                    at->seen_route=route;at->seen_tt=tt;at->addressed++;
                     m->slots[slot]=device;m->dev[device].slot=slot;
                 }
                 if(type==12)assert(add&1); /* xHCI Configure Endpoint requires A0. */
@@ -86,7 +109,7 @@ static void commands(struct Model* m)
                     if(usbLe32(ctx+stride)&(1u<<26)) {
                         struct ModelDevice* hub=&m->dev[m->slots[slot]];
                         assert(type==12 && add==1 && hub->configured && hub->is_hub);
-                        assert((usbLe32(ctx+stride+4)>>24)==4);
+                        assert((usbLe32(ctx+stride+4)>>24)==hub->hub_ports);
                         assert((usbLe32(ctx+stride)>>27)==1 && !(usbLe32(ctx+stride)&(1u<<25)));
                         assert(((usbLe32(ctx+stride+8)>>16)&3)==hub->hub_ttt);
                         m->hub_configures++;
@@ -99,7 +122,15 @@ static void commands(struct Model* m)
                         uint64_t deq = usbLe64(input + 8);
                         assert((deq & 15) == 1); assert(usbLe32(input + 4) >> 16);
                         unsigned et = usbLe32(input + 4) >> 3 & 7;
-                        assert(et == (e == 1 ? 4u : e & 1 ? 6u : 2u));
+                        struct ModelDevice* owner = &m->dev[m->slots[slot]];
+                        assert(et == (e == 1 ? 4u : owner->hid ? 7u : e & 1 ? 6u : 2u));
+                        if (owner->hid && e != 1) {
+                            /* Interrupt IN: 2^n * 125 us, n in 3..10 below high speed; ESIT payload set. */
+                            unsigned period = usbLe32(input) >> 16 & 255;
+                            assert((e == 3 || e == 5) && period >= 3 && period <= 10);
+                            assert(usbLe32(input + 16) >> 16 == usbLe32(input + 4) >> 16);
+                            owner->int_period[e == 5] = period;
+                        }
                         m->ep[slot][e] = (struct ModelEndpoint){deq & ~15ull, 1, 1};
                     }
                     memcpy(memory(m, output + e * stride, stride), input, stride);
@@ -127,11 +158,16 @@ static unsigned control(struct Model* m, struct ModelDevice* d, uint64_t setup, 
        (m->control_fail_index==65535 || index==m->control_fail_index))return m->control_fail_code;
     if(d->is_hub && type==0xa0 && req==6) {
         assert(value==0x2900 && size==9 && d->configured);
-        uint8_t b[9]={9,0x29,4,(uint8_t)(d->hub_ttt<<5),0,(uint8_t)d->hub_power_good,0,0,0xff};
+        uint8_t b[9]={(uint8_t)(7+2*(d->hub_ports/8+1)),0x29,(uint8_t)d->hub_ports,(uint8_t)(d->hub_ttt<<5),0,(uint8_t)d->hub_power_good,0,0,0xff};
         memcpy(data,b,9);return 1;
     }
     if(d->is_hub && (type==0x23 || type==0xa3)) {
-        assert(index>=1 && index<=4);struct ModelDevice* child=&m->dev[index+1];
+        static struct ModelDevice nothing;
+        assert(index>=1 && index<=d->hub_ports);struct ModelDevice* child=childOf(m,d,index);
+        if(!child) { /* an empty port: powered, nothing else */
+            memset(&nothing,0,sizeof(nothing));child=&nothing;
+            if(type==0xa3)child->hub_power=1;
+        }
         if(type==0xa3) {
             assert(req==0 && size==4 && child->hub_power);
             assert(m->now-child->powered_at >= (uint64_t)d->hub_power_good*2000);
@@ -148,8 +184,19 @@ static unsigned control(struct Model* m, struct ModelDevice* d, uint64_t setup, 
         else assert(!"unknown hub request");
         return 1;
     }
+    if (d->hid && type == 0x21 && (req == 0x0a || req == 0x0b)) {
+        assert(!size && !value && index < (d->hid == 3 ? 2u : 1u) && d->configured);
+        if (req == 0x0b) { d->hid_protocols |= 1u << index; return 1; }
+        d->hid_idles |= 1u << index; return m->idle_stall ? 6 : 1;
+    }
     if (req == 6) {
         uint8_t descriptor[] = {18,1,0,2,0,0,0,64,0x34,0x12,0x78,0x56,0,1,0,0,0,1};
+        static const uint8_t keyboard[] = {9,2,34,0,1,1,0,0xa0,50, 9,4,0,0,1,3,1,1,0,
+            9,0x21,0x11,1,0,1,0x22,63,0, 7,5,0x81,3,8,0,10};
+        static const uint8_t receiver[] = {9,2,59,0,2,1,0,0xa0,50, 9,4,0,0,1,3,1,1,0,
+            9,0x21,0x11,1,0,1,0x22,63,0, 7,5,0x81,3,8,0,10,
+            9,4,1,0,1,3,1,2,0, 9,0x21,0x11,1,0,1,0x22,52,0, 7,5,0x82,3,4,0,2};
+        if (d->hid && d->speed == 2) { descriptor[7] = 8; }
         uint8_t config[] = {9,2,32,0,1,1,0,0x80,50, 9,4,0,0,2,8,6,0x50,0,
                                         7,5,0x81,2,0,2,0, 7,5,2,2,0,2,0};
         uint8_t hub_config[] = {9,2,25,0,1,1,0,0xe0,0, 9,4,0,0,1,9,0,0,0,
@@ -157,7 +204,7 @@ static unsigned control(struct Model* m, struct ModelDevice* d, uint64_t setup, 
         uint8_t superspeed[] = {9,2,44,0,1,1,0,0x80,50, 9,4,0,0,2,8,6,0x50,0,
                                7,5,0x81,2,0,4,0, 6,48,3,0,0,0,
                                7,5,2,2,0,4,0, 6,48,3,0,0,0};
-        if(d->is_hub) {descriptor[4]=9;descriptor[6]=1;config[14]=1;config[15]=9;config[16]=0;config[17]=0;}
+        if(d->is_hub) {descriptor[4]=9;descriptor[6]=d->speed==4?3:d->speed==3?1:0;config[14]=1;config[15]=9;config[16]=0;config[17]=0;}
         if (d->speed == 4) { descriptor[3] = 3; descriptor[7] = 9; }
         if (d->speed == 1) { config[22] = config[29] = 64; config[23] = config[30] = 0; }
         uint8_t with_interrupt[] = {9,2,39,0,1,1,0,0x80,50, 9,4,0,0,3,8,6,0x50,0,
@@ -165,6 +212,9 @@ static unsigned control(struct Model* m, struct ModelDevice* d, uint64_t setup, 
         const uint8_t* conf = d->is_hub ? hub_config : d->speed == 4 ? superspeed : d->interrupt_ep ? with_interrupt : config;
         const uint8_t* src = value >> 8 == 1 ? descriptor : conf;
         unsigned length = value >> 8 == 1 ? sizeof(descriptor) : d->is_hub ? sizeof(hub_config) : d->speed == 4 ? sizeof(superspeed) : d->interrupt_ep ? sizeof(with_interrupt) : sizeof(config);
+        if (d->hid && value >> 8 == 2) {
+            src = d->hid == 1 ? keyboard : receiver; length = d->hid == 1 ? sizeof(keyboard) : sizeof(receiver);
+        }
         assert(type == 0x80 && index == 0 && data);
         if (size > length) { *actual = length; }
         memcpy(data, src, *actual);
@@ -201,7 +251,7 @@ static unsigned bulk(struct Model* m, struct ModelDevice* d, int in, uint8_t* da
             int reconnect = m->unplug_data == 2; m->unplug_data = 0;
             modelConnect(m, d->port, 0);
             if (reconnect) { modelConnect(m, d->port, 1); }
-            return d->port>=2?4:255;
+            return d->parent?4:255;
         }
         if (m->stall_data) { m->stall_data--; d->residue = size; d->status = 1; d->sense_key = 3; d->asc = 0x11; return 6; }
         if (d->status) { d->residue = size; *actual = 0; return 13; }
@@ -223,6 +273,7 @@ static unsigned bulk(struct Model* m, struct ModelDevice* d, int in, uint8_t* da
                 uint64_t lba = wide ? usbBe64(d->cdb + 2) : usbBe32(d->cdb + 2);
                 unsigned count = wide ? usbBe32(d->cdb + 10) : d->cdb[7] * 256 + d->cdb[8];
                 assert(size == count * d->block_bytes && count && lba < d->blocks && count <= d->blocks - lba);
+                if (!d->disk[d->lun]) { d->disk[d->lun] = tmpfile(); assert(d->disk[d->lun]); }
                 assert(in == !(d->cdb[0] & 2));
                 assert(!fseeko(d->disk[d->lun], (off_t)(lba * d->block_bytes), SEEK_SET));
                 if (in) {
@@ -265,6 +316,12 @@ static void transfers(struct Model* m, unsigned slot, unsigned endpoint)
         } else if (type == 4) {
             assert(endpoint == 1 && !size && (c & 32)); code = control_code;
             assert(((c >> 16) & 1) == (!(setup >> 48) || !(setup & 0x80)));
+        } else if (d->hid) {
+            unsigned k = endpoint == 5;
+            assert(type == 1 && (endpoint == 3 || (endpoint == 5 && d->hid == 3)) && (c & 32));
+            assert(size == (k ? 4u : 8u) && d->configured && !d->int_at[k]);
+            d->int_at[k] = at; d->int_ptr[k] = ptr; d->int_size[k] = size;
+            continue; /* modelHidReport answers */
         } else {
             assert(type == 1 && endpoint != 1 && (c & 32) && size && size <= 65536);
             assert((ptr & 65535) + size <= 65536); assert(d->configured);
@@ -317,7 +374,7 @@ static void writeReg(void* context, uint32_t offset, uint32_t value)
         m->erdp = next;
     }
     if (offset == 0x0800) { commands(m); }
-    else if (offset > 0x0800 && offset <= 0x0820) { transfers(m, (offset - 0x0800) / 4, value); }
+    else if (offset > 0x0800 && offset <= 0x0800 + 4 * MODEL_SLOTS) { transfers(m, (offset - 0x0800) / 4, value); }
 }
 static uint64_t address(void* context, const void* p, size_t n)
 {
@@ -354,23 +411,26 @@ void modelInit(struct Model* m, struct UsbHost* h)
     m->registers[0] = 0x1000040; m->registers[1] = 2u << 24 | 8;
     m->registers[4] = 1; m->registers[5] = 0x0800; m->registers[6] = 0x0600;
     m->registers[0x44 / 4] = 1; m->registers[0x48 / 4] = 1; m->event_cycle = 1;
-    for (unsigned p = 0; p < 6; p++) {
-        m->dev[p].hub_power_good=50;m->dev[p].hub_ttt=2;
+    for (unsigned p = 0; p < MODEL_DEVICES; p++) {
+        m->dev[p].hub_power_good=50;m->dev[p].hub_ttt=2;m->dev[p].hub_ports=4;
+        if (p >= 2 && p < 6) { m->dev[p].parent = 1; m->dev[p].hub_port = p - 1; }
         m->dev[p].port = p; m->dev[p].speed = 3; m->dev[p].block_bytes = 512; m->dev[p].blocks = 32768;
-        for (unsigned l = 0; l < 16; l++) { m->dev[p].disk[l] = tmpfile(); assert(m->dev[p].disk[l]); }
+        /* Devices past the first six get their media when first used: keeps the open file count low. */
+        for (unsigned l = 0; l < 16 && p < 6; l++) { m->dev[p].disk[l] = tmpfile(); assert(m->dev[p].disk[l]); }
     }
 }
 void modelDestroy(struct Model* m)
 {
-    for (unsigned p = 0; p < 6; p++) {
-        for (unsigned l = 0; l < 16; l++) { fclose(m->dev[p].disk[l]); }
+    for (unsigned p = 0; p < MODEL_DEVICES; p++) {
+        for (unsigned l = 0; l < 16; l++) { if (m->dev[p].disk[l]) { fclose(m->dev[p].disk[l]); } }
     }
     free(m->memory);
 }
 void modelConnect(struct Model* m, unsigned port, int connect)
 {
-    assert(port < 6); m->dev[port].connected = connect; m->dev[port].phase = 0;
-    if(port>=2) { m->dev[port].hub_changes|=1;m->dev[port].hub_enabled=0;return; }
+    assert(port < MODEL_DEVICES); m->dev[port].connected = connect; m->dev[port].phase = 0;
+    m->dev[port].int_at[0] = m->dev[port].int_at[1] = 0;
+    if(m->dev[port].parent) { m->dev[port].hub_changes|=1;m->dev[port].hub_enabled=0;return; }
     m->registers[(0x440 + 16 * port) / 4] = 1u << 17 | 1u << 9 | m->dev[port].speed << 10 | !!connect;
     if (m->event_base) { emit(m, (uint64_t)(port + 1) << 24, 1u << 24, 34u << 10); }
 }
@@ -379,4 +439,14 @@ void modelPortChange(struct Model* m,unsigned port,uint32_t changes)
 {
     assert(port<2);m->registers[(0x440+16*port)/4]|=changes;
     emit(m,(uint64_t)(port+1)<<24,1u<<24,34u<<10);
+}
+
+void modelHidReport(struct Model* m,unsigned device,unsigned k,const uint8_t* bytes,unsigned n,unsigned code)
+{
+    struct ModelDevice* d=&m->dev[device];
+    assert(d->hid && k<2 && d->int_at[k] && n<=d->int_size[k]);
+    memcpy(memory(m,d->int_ptr[k],n),bytes,n);
+    uint64_t at=d->int_at[k];d->int_at[k]=0;
+    if(code && code!=13)m->ep[d->slot][k?5:3].state=2;
+    transferEvent(m,d->slot,k?5:3,at,code?code:n<d->int_size[k]?13:1,d->int_size[k]-n);
 }

@@ -32,6 +32,7 @@
 #include "ppc_diagnostics.h"
 #include "devicetree.h"
 #include "boards.h"
+#include "bppc_z3.h"
 
 /*
     Board RAM starts at 0x40000000. BPPC_RAM_SIZE selects the capacity.
@@ -40,6 +41,7 @@
 */
 #define RAM_BASE    0x40000000u
 #define RAM_SIZE    BPPC_RAM_SIZE
+#define CARD_SIZE   (RAM_SIZE - BPPC_Z3_RAM)    /* what the board itself has; the rest is a Zorro III memory board */
 #define MAP_SIZE    0x00080000u
 /* Test bench: the SCSI controller (and its interrupt bit) is served by the emulator on the bus */
 #ifndef BPPC_SCSI_ON_BUS
@@ -196,13 +198,13 @@ static void regions(void)
             put(BR_REGIONS + 3 * n + k, fixed[i][k]);
     put(BR_REGIONS + 3 * n, 0xfff00000);
     put(BR_REGIONS + 3 * n + 1, MAP_SIZE);
-    put(BR_REGIONS + 3 * n + 2, RAM_BASE + RAM_SIZE - (maprom ? 2 : 1) * MAP_SIZE);
+    put(BR_REGIONS + 3 * n + 2, RAM_BASE + CARD_SIZE - (maprom ? 2 : 1) * MAP_SIZE);
     put(BR_REGION_COUNT, n + 1);
     put(BR_MAP_SEQ, get(BR_MAP_SEQ) + 1);
     put(BR_EVENT_SEQ, get(BR_EVENT_SEQ) + 1);       /* the PPC looks at the map only after an event */
 
     /* The 68k sees the same alias: the two CPUs pass their messages through it */
-    mmu_map(RAM_HOST + RAM_SIZE - (maprom ? 2 : 1) * MAP_SIZE, 0xfff00000, MAP_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
+    mmu_map(RAM_HOST + CARD_SIZE - (maprom ? 2 : 1) * MAP_SIZE, 0xfff00000, MAP_SIZE, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
 }
 
 /* Interrupt lines of both CPUs from the registers and the level of the Amiga */
@@ -269,6 +271,10 @@ static void ppc_run(int run, int reset)
     event();
 }
 
+#if BPPC_Z3_RAM
+static int z3_ppc_at;
+static int z3_ppc(uint32_t addr, int size, int write, uint32_t value, uint32_t *out);
+#endif
 static void reset(int hard)
 {
     if (hard) {
@@ -277,6 +283,9 @@ static void reset(int hard)
         maprom = 0;
     }
     __atomic_store_n(&sd_reset_pending, 0, __ATOMIC_RELEASE);
+#if BPPC_Z3_RAM
+    z3_ppc_at = 0;
+#endif
     io[REG_RESET] = 0x7f;
     io[REG_IRQ] = 0x7f;
     io[REG_IPL_EMU] = 0x40;
@@ -303,7 +312,7 @@ static uint8_t reg_read(int reg)
         case REG_LOCK:      return (io[reg] & 0x01) | 0x18 | (maprom ? 0x04 : 0);      /* 0x08: this is a Blizzard PPC */
         case REG_INT:       return io[reg] | 0x50;
         case REG_IPL_EMU:   return io[reg] | ((io[REG_INT] & INT_MASTER) ? IPL_M68K : 0);
-        case 8:             return RAM_SIZE >> 24;     /* 0x40, not of the real board: memory in units of 16MB, for a ROM of our own */
+        case 8:             return CARD_SIZE >> 24;     /* 0x40, not of the real board: memory in units of 16MB, for a ROM of our own */
         default:            return reg < 8 ? io[reg] : 0;
     }
 }
@@ -737,6 +746,12 @@ uint32_t BPPCBus(uint32_t addr, int size, int write, uint32_t value)
 #endif
     if (on_board(addr))
         return board_access(addr, size, write, value, 1);
+#if BPPC_Z3_RAM
+    if ((addr & 0xffff0000u) == 0x00e80000u) {
+        uint32_t v;
+        if (z3_ppc(addr, size, write, value, &v)) return v;
+    }
+#endif
 
     /*
         Serial output of the guest (SERDAT of Paula): the AmigaOS 4 kernel writes its debug output and its crash
@@ -1082,7 +1097,7 @@ int BPPCHold68k(void)
     if (restart) { extern volatile uint32_t rc_acc_left; rc_acc_left = 64; }
 
     if (restart && maprom != maprom_applied) {
-        const uint8_t *src = maprom ? BOARD_RAM(RAM_BASE + RAM_SIZE - MAP_SIZE) : kickstart;
+        const uint8_t *src = maprom ? BOARD_RAM(RAM_BASE + CARD_SIZE - MAP_SIZE) : kickstart;
 
         maprom_applied = maprom;
         for (uint32_t i=0; i < MAP_SIZE; i++)
@@ -1110,10 +1125,11 @@ void BPPCResetInstruction(void)
 
 /*
     Zorro III: Kickstart gives the first board 0x40000000, which is the memory of this board (a real A1200 has no
-    Zorro III). A board of 256MB without a driver takes that range, so the ROM board of Emu68 lands behind it.
+    Zorro III). Boards without a driver take that range, so the ROM board of Emu68 lands behind it: one board for
+    256 or 512MB, more for the sizes between (bppc_z3.h).
 */
-static uint16_t z3_hole[32] = {
-    0x8000, RAM_SIZE == 0x20000000u ? 0x5000 : 0x4000,     /* Zorro III, no ROM, not memory; size code 4 or 5 */
+static const uint16_t z3_hole_rom[32] = {
+    0x8000, 0x0000,                             /* Zorro III, no ROM, not memory; the size code goes into the second word */
     (uint16_t)~0x2fff, (uint16_t)~0x0fff,       /* product 0x20 */
     (uint16_t)~0x3fff, (uint16_t)~0x0fff,       /* flags: Zorro III, extended size (code 4 = 256MB) */
     (uint16_t)~0x0fff, (uint16_t)~0x0fff,
@@ -1124,19 +1140,106 @@ static uint16_t z3_hole[32] = {
     (uint16_t)~0x0fff, (uint16_t)~0x0fff, (uint16_t)~0x0fff, (uint16_t)~0x0fff,
     (uint16_t)~0x0fff, (uint16_t)~0x0fff, (uint16_t)~0x0fff, (uint16_t)~0x0fff,
 };
+static uint16_t z3_hole[5][32];
+
+static void hole_map(struct ExpansionBoard *board);
+static struct ExpansionBoard hole[4] = {
+    { z3_hole[0], 0, 0, 1, 0, hole_map }, { z3_hole[1], 0, 0, 1, 0, hole_map },
+    { z3_hole[2], 0, 0, 1, 0, hole_map }, { z3_hole[3], 0, 0, 1, 0, hole_map },
+};
+#if BPPC_Z3_RAM
+static void z3ram_map(struct ExpansionBoard *board)
+{
+    kprintf("[BPPC] Zorro III memory board of %dMB at %08x%s\n", board->rom_size >> 20, board->map_base,
+        board->map_base == RAM_BASE + CARD_SIZE ? "" : ": NOT where its memory is");
+}
+static struct ExpansionBoard z3ram = { z3_hole[4], BPPC_Z3_RAM, 0, 1, 1, z3ram_map };
+
+/*
+    AmigaOS 4 configures the boards again by itself, with accesses of the PPC, which go to the bus of the Amiga
+    and not to the boards of the emulator: it saw none of them. Here the PPC gets the placeholders and then the
+    memory board, this time as a memory board, in the configuration space of Zorro II (0x00e80000), before
+    whatever is on the bus. z3_ppc_at: the board being configured, from the start again after a reset.
+    Returns 0 when the access is for the bus.
+*/
+static int z3_ppc_at;
+static int z3_ppc(uint32_t addr, int size, int write, uint32_t value, uint32_t *out)
+{
+    const uint32_t off = addr & 0xffff;
+    struct ExpansionBoard *b;
+    uint32_t want = RAM_BASE, base;
+    int n = 0;
+
+    while (n < 4 && hole[n].enabled) n++;
+    if (z3_ppc_at > n) return 0;
+    b = z3_ppc_at < n ? &hole[z3_ppc_at] : &z3ram;
+    for (int i = 0; i < z3_ppc_at; i++) want += hole[i].rom_size;
+    if (!write) {
+        const uint8_t *rom = b->rom_file;
+        uint32_t v = 0;
+        for (int i = 0; i < size; i++) {
+            uint8_t byte = off + i < 64 ? rom[off + i] : 0xff;
+            if (off + i == 0 && b == &z3ram) byte |= 0x20;      /* er_Type: memory board */
+            v = v << 8 | byte;
+        }
+        *out = v;
+        return 1;
+    }
+    if (off == 0x44) {
+        base = size == 1 ? value << 24 : size == 2 ? (value & 0xffff) << 16 : value & 0xffff0000u;
+        kprintf("[BPPC] PPC: Zorro III %s of %dMB at %08x%s\n", b == &z3ram ? "memory board" : "placeholder",
+            b->rom_size >> 20, base, base == want ? "" : ": NOT where its memory is");
+        z3_ppc_at++;
+    }
+    else if (off == 0x4c || off == 0x4e) {
+        kprintf("[BPPC] PPC: Zorro III board %d shut up\n", z3_ppc_at);
+        z3_ppc_at++;
+    }
+    *out = 0;
+    return 1;
+}
+#endif
+/* in the Zorro II part of the list, to come before every Zorro III board; one array, the linker keeps its order */
+static void * __attribute__((used, section(".boards.z2"))) _hole[] = { &hole[0], &hole[1], &hole[2], &hole[3],
+#if BPPC_Z3_RAM
+    &z3ram,
+#endif
+};
 
 static void hole_map(struct ExpansionBoard *board)
 {
-    kprintf("[BPPC] Zorro III placeholder over the memory of the board at %08x\n", board->map_base);
+    uint32_t want = RAM_BASE;
+
+    for (struct ExpansionBoard *b = hole; b != board; b++) want += b->rom_size;
+    kprintf("[BPPC] Zorro III placeholder of %dMB over the memory of the board at %08x%s\n", board->rom_size >> 20,
+        board->map_base, board->map_base == want ? "" : ": NOT where the memory is, the ROM board may land inside it");
 }
 
-static struct ExpansionBoard hole = { z3_hole, RAM_SIZE, 0, 1, 0, hole_map };
-/* in the Zorro II part of the list, to come before every Zorro III board */
-static void * __attribute__((used, section(".boards.z2"))) _hole = &hole;
+static void hole_init(void)
+{
+    uint32_t size[4];
+    uint8_t code[4];
+    int n = bppc_z3_parts(CARD_SIZE, size, code);
+
+    for (int i = 0; i < n; i++) {
+        for (int k = 0; k < 32; k++) z3_hole[i][k] = z3_hole_rom[k];
+        z3_hole[i][1] = (uint16_t)(code[i] << 12);
+        hole[i].rom_size = size[i];
+        hole[i].enabled = 1;
+    }
+#if BPPC_Z3_RAM
+    /* the same board with product 0x21. Not a memory board for Kickstart: the OS 4 loader takes the last block of
+       the memory list for the memory of this board (it put the kernel at 0x60000000, 2026-12-24). The PPC gets
+       the board with the memory bit, see z3_ppc() */
+    for (int k = 0; k < 32; k++) z3_hole[4][k] = z3_hole_rom[k];
+    z3_hole[4][1] = (uint16_t)((__builtin_ctz(BPPC_Z3_RAM) - 24) << 12);
+    z3_hole[4][3] = (uint16_t)~0x1fff;
+#endif
+}
 
 void BPPCInit(const uint8_t *rom, const uint8_t *flash, int trace, int sd_selftest)
 {
-    hole.enabled = 1;
+    hole_init();
 #ifndef BCM2712
     port_off[0] = dt_find_property(dt_find_node("/emu68"), "rtg-off") != NULL;
     port_off[1] = dt_find_property(dt_find_node("/emu68"), "net-off") != NULL;

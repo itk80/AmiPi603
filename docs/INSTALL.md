@@ -9,14 +9,12 @@ Download `AmiPi603-Card-Maker-<version>-windows.exe` or `-macos.zip` from the re
 1. Put your AmigaOS 4.1 Final Edition Classic ISO, your Kickstart 3.1 A1200 ROM file and, optionally, the official Final Edition Update 1, 2 and 3 archives in one folder.
 2. Start Card Maker (see *First start* below). Click **Choose folder…**. It finds the ISO, lists Kickstart ROMs with the tested A1200 3.1 ROM first, and recognises the updates and their order by checksum.
 3. Choose PAL or NTSC, the size of the empty Work partition, and Ethernet or Wi-Fi. A Wi-Fi network name and password are written only to `config.txt` on the card.
-4. Under **Write to**, choose **An image file** and click **Create card**. Building takes a few minutes.
+4. Click **Create image** and choose where to save the image file. Building takes a few minutes.
 5. Write the image to the SD card with Raspberry Pi Imager (*Use custom*, without its OS customisation) or balenaEtcher. Everything on the card is erased.
 
-This is the recommended way. Card Maker can also write the card itself: insert the card, choose it in the list instead of the image file and click **Create card**; writing and the read-back check follow, and macOS asks for your password first.
+**First start.** The applications are not signed by Apple or Microsoft. On macOS, open the app once, then allow it in System Settings, Privacy & Security, **Open Anyway**. On Windows, if SmartScreen appears, choose **More info**, **Run anyway**. Download them only from the [AmiPi603 release page](https://github.com/itk80/AmiPi603/releases); `SHA256SUMS-card-maker.txt` there holds their checksums. The macOS app needs a Mac with Apple silicon; on an Intel Mac use the command-line builder.
 
-**First start.** The applications are not signed by Apple or Microsoft. On macOS, open the app once, then allow it in System Settings, Privacy & Security, **Open Anyway**. On Windows, if SmartScreen appears, choose **More info**, **Run anyway**; Windows then asks for administrator rights, which writing a card needs. Download them only from the [AmiPi603 release page](https://github.com/itk80/AmiPi603/releases); `SHA256SUMS-card-maker.txt` there holds their checksums. The macOS app needs a Mac with Apple silicon; on an Intel Mac use the command-line builder.
-
-Only external or removable disks and SD cards in a built-in reader, up to 512 GB, are listed, never the disk your computer starts from. Everything on the chosen card is erased. On Linux, use the command-line builder below.
+Card Maker does not write to the card itself; it only saves the image file. On Linux, use the command-line builder below.
 
 The command-line builder below gives the same card and every option.
 
@@ -25,7 +23,7 @@ The command-line builder below gives the same card and every option.
 - Your AmigaOS 4.1 Final Edition Classic ISO, including its System tree, Installation-Files, FastFileSystem, KickLayout-A1200, diskboot.config and RTG monitor/icon.
 - Optional official Hyperion Final Edition Update 1, Update 2 53.14 and Update 3 53.34 LHA archives you own. These are not included or downloaded by AmiPi603.
 - Your 512 KiB Kickstart 3.x dump. The tested board used Kickstart 3.1.
-- The unpacked release folder (`AmiPi603-0.3.1-pal` or `AmiPi603-0.3.1-ntsc` from the release zip), passed as `--artifacts`. It must directly contain `AmiPi603.img`, `minirom.bin`, `emu68.dtbo`, `AmigaPPCRTG.card`, `W3D_AmigaPPC.library`, `amigappc-sd.device`, `amigappc-net.device` and `wifistatus`. Windows "Extract All" can create a nested `AmiPi603-0.3.1-pal\AmiPi603-0.3.1-pal` folder: use the inner one. `missing release artifact: amigappc-sd.device` means `--artifacts` points to the wrong folder.
+- The unpacked release folder (`AmiPi603-0.4.0-pal` or `AmiPi603-0.4.0-ntsc` from the release zip), passed as `--artifacts`. It must directly contain `AmiPi603.img`, `minirom.bin`, `emu68.dtbo`, `AmigaPPCRTG.card`, `W3D_AmigaPPC.library`, `amigappc-sd.device`, `amigappc-net.device` and `wifistatus`. Windows "Extract All" can create a nested `AmiPi603-0.4.0-pal\AmiPi603-0.4.0-pal` folder: use the inner one. `missing release artifact: amigappc-sd.device` means `--artifacts` points to the wrong folder.
 - Internet access for the pinned official Raspberry Pi boot and Cypress Wi-Fi files (about 3.3 MB), or an offline folder prepared as below. These files are not redistributed by AmiPi603; the builder fetches them on your machine.
 
 ## Windows
@@ -34,7 +32,7 @@ Install Python 3.11 or 3.12 and open PowerShell in the extracted source director
 
 ```powershell
 py -3.12 -m pip install -r tools/mkcard/requirements.txt
-py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.3.1-pal" --output "AmiPi603.img" --install-mb 2048
+py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.4.0-pal" --output "AmiPi603.img" --install-mb 2048
 ```
 
 Use `python3` on macOS/Linux. The builder downloads each required file from its official repository (`raspberrypi/firmware`, `RPi-Distro/firmware-nonfree`) at the exact revision recorded in `tools/mkcard/firmware-pins.json` and checks its SHA-256; no branch names and no unchecked fallback are used. The pinned files are the ones the reference A1200 runs with. Allow free space for the ISO extraction and several copies of the final image.
@@ -48,7 +46,7 @@ The image builder does not open physical drives, invoke a shell or mount filesys
 Repeat `--update FILE.lha` in installation order. For example, on Windows:
 
 ```powershell
-py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.3.1-pal" --output "AmiPi603-updated.img" --update "AmigaOS4.1FinalEditionUpdate1.lha" --update "AmigaOS4.1FinalEditionUpdate2-53.14.lha" --update "AmigaOS4.1FinalEditionUpdate3-53.34.lha"
+py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.4.0-pal" --output "AmiPi603-updated.img" --update "AmigaOS4.1FinalEditionUpdate1.lha" --update "AmigaOS4.1FinalEditionUpdate2-53.14.lha" --update "AmigaOS4.1FinalEditionUpdate3-53.34.lha"
 ```
 
 Read and accept the terms accompanying your owned updates before using them. The builder applies each archive to the temporary installed volume root as a Classic Blizzard PPC installation. It never runs the supplied installer or scripts. Our drivers, monitor, network configuration, Warp3D selection and SD KickLayout/diskboot entries are applied **after all updates**. The resulting DH0 contains the installed, updated system at its root; input media and archives are unchanged. Without `--update`, the card contains the installed FE CD system without official updates.
@@ -127,6 +125,15 @@ The release firmware starts the Paula copy on HDMI by itself once OS4 and its RT
 
 Use Raspberry Pi Imager's custom-image option or balenaEtcher, select the spare SD card and complete its write/verify step. Boot the A1200 directly into the installed system and verify RTG, SD, network and Paula audio. **Do not run the OS4 installer on DH0 or DH1.** DH1, when requested, is an empty Work data volume. Keep the existing working card until hardware acceptance is complete.
 
+## Compute Module with eMMC
+
+A Compute Module with eMMC has no SD slot: the eMMC is the card. Write the same image to it.
+
+1. Put the module on a board that can start it as a USB device (a Compute Module IO board or another carrier with a boot jumper or switch, often marked `BOOT` or `nRPIBOOT`), set the jumper and connect the board's USB device port to your computer.
+2. Run `rpiboot` from Raspberry Pi's [usbboot](https://github.com/raspberrypi/usbboot) (on Windows: the "rpiboot" installer). The eMMC shows up as a disk.
+3. Write the card image to that disk with Raspberry Pi Imager's custom-image option or balenaEtcher, as for an SD card.
+4. Remove the jumper, move the module to the PiStorm32-lite board and start the Amiga.
+
 ## Updating from AmigaOS: AmiPi603Update
 
 From AmiPi603 0.2.6 on, an installed system updates itself. Start **AmiPi603Update** from its icon on the Workbench
@@ -182,10 +189,10 @@ A new AmiPi603 version does not need a new card or a reinstalled AmigaOS. Unpack
 1. **Firmware, on your computer.** Insert the card; your computer mounts its boot partition (`AMIPI603`). Run:
 
    ```sh
-   python3 tools/mkcard/amipi603-update-boot.py --boot <the mounted AMIPI603 partition> --artifacts AmiPi603-0.3.1-ntsc
+   python3 tools/mkcard/amipi603-update-boot.py --boot <the mounted AMIPI603 partition> --artifacts AmiPi603-0.4.0-ntsc
    ```
 
-   On Windows use the drive letter, for example `py -3.12 tools/mkcard/amipi603-update-boot.py --boot E:\ --artifacts AmiPi603-0.3.1-ntsc`.
+   On Windows use the drive letter, for example `py -3.12 tools/mkcard/amipi603-update-boot.py --boot E:\ --artifacts AmiPi603-0.4.0-ntsc`.
    It replaces the firmware, the overlay and the minirom part of `rom-bppc.bin`, keeps your Kickstart, the Wi-Fi files
    and `config.txt`, and leaves the previous files next to them as `*.prev`. Eject the card safely and put it back in the Pi.
 2. **Drivers, in AmigaOS.** Copy the artifacts folder to the Amiga (a FAT32 USB stick works with 0.2.0; with 0.1.0 use
@@ -205,6 +212,6 @@ To go back, copy the files from `SYS:AmiPi603-backup/` to their places (the scri
 
 The artifact set includes `amigappc-usb.device`; the card builder installs it
 as a Kickstart module. Plug a FAT32 USB stick into one of the Pi's USB-A ports:
-it appears on the Workbench under its own label. The OS4 mounter from Update 1–3
+it appears on the Workbench under its own label. A USB hub, a USB keyboard and a USB mouse work on the same ports, with no driver in AmigaOS. The OS4 mounter from Update 1–3
 does the mounting; no diskboot.config entry, DOSDriver file or User-Startup
 helper is needed. Close files before pulling the stick. See [USB.md](USB.md).

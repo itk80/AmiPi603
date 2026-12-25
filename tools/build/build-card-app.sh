@@ -41,7 +41,7 @@ set -e
 cd /src
 wine python -m pip install -q -r tools/mkcard/requirements.txt "$PYI"
 cd build/card-app
-wine pyinstaller --noconfirm --onefile --windowed --uac-admin --name AmiPi603-Card-Maker \\
+wine pyinstaller --noconfirm --onefile --windowed --name AmiPi603-Card-Maker \\
   --workpath winwork --distpath windist --specpath winwork --paths 'Z:\\src\\tools\\mkcard' \\
   --add-data 'Z:\\src\\tools\\mkcard\\amipi603-mkcard.py;.' --add-data 'Z:\\src\\tools\\mkcard\\firmware-pins.json;.' \\
   --add-data 'Z:\\src\\build\\card-app\\data;data' \\

@@ -2,10 +2,10 @@
 #pragma once
 #include "usb_common.h"
 #if PI5_USB
-#define USB_PORTS 8 /* three roots plus up to four children of a USB2 hub */
+#define USB_PORTS 8 /* three roots plus up to five devices behind hubs, the hubs among them */
 #define USB_SCRATCHPADS 8
 #else
-#define USB_PORTS 16 /* root ports plus children of the Pi 4 internal USB2 hub */
+#define USB_PORTS 16 /* root ports plus devices behind the Pi 4 internal USB2 hub and further hubs */
 #define USB_SCRATCHPADS 32
 #endif
 #define USB_RING_TRBS 64
@@ -38,7 +38,8 @@ enum UsbEnumStep {
     USB_ENUM_SET_CONFIG, USB_ENUM_HUB_DESCRIPTOR, USB_ENUM_HUB_CONTEXT,
     USB_ENUM_PORT_POWER, USB_ENUM_POWER_GOOD, USB_ENUM_PORT_STATUS,
     USB_ENUM_PORT_CHANGE, USB_ENUM_CHILD_RESET, USB_ENUM_CHILD_RESET_WAIT,
-    USB_ENUM_CHILD_RECOVERY, USB_ENUM_BULK_CONTEXT, USB_ENUM_MAX_LUN, USB_ENUM_CHILD_DEBOUNCE
+    USB_ENUM_CHILD_RECOVERY, USB_ENUM_BULK_CONTEXT, USB_ENUM_MAX_LUN, USB_ENUM_CHILD_DEBOUNCE,
+    USB_ENUM_HID
 };
 enum UsbEnumState { USB_ENUM_OFF, USB_ENUM_PENDING, USB_ENUM_READY, USB_ENUM_BACKOFF, USB_ENUM_FAILED };
 #define USB_ENUM_TRIES 3u
@@ -56,12 +57,19 @@ struct UsbDevice {
     unsigned halted, device_class;
     unsigned parent, hub_port, hub_ports, hub_protocol;
     unsigned hub_power_ms, hub_think;
+    unsigned route, tt; /* xHCI route string; TT hub slot | port << 8 for low and full speed */
     uint32_t hub_status;
     uint16_t vendor, product;
-    struct UsbRing ring[3]; // EP0, bulk IN, bulk OUT
+    /* Boot keyboard and mouse interfaces: one interrupt IN endpoint each, on ring[1] and ring[2].
+     * Such a device never sets configured: that flag means mass storage. */
+    unsigned hid_count;
+    struct { unsigned endpoint, protocol, packet, done, code, bytes; uint64_t pending; } hid[2];
+    struct UsbRing ring[3]; // EP0, bulk IN, bulk OUT (HID: EP0 and two interrupt IN)
     uint8_t input[4096] __attribute__((aligned(4096)));
     uint8_t output[2048] __attribute__((aligned(4096)));
+    uint8_t report[2][64] __attribute__((aligned(64))); // in the padding after output
 };
+_Static_assert(sizeof(struct UsbDevice) == 3 * sizeof(struct UsbRing) + 3 * 4096, "HID fields must fit the padding");
 struct UsbHost {
     struct UsbPlatform io;
     unsigned op, runtime, doorbell, ports, slots, context_bytes;
@@ -90,3 +98,6 @@ int usbControl(struct UsbHost*, struct UsbDevice*, uint8_t type, uint8_t request
                uint16_t value, uint16_t index, void* data, unsigned size, unsigned* actual);
 int usbBulk(struct UsbHost*, struct UsbDevice*, int in, void*, unsigned, unsigned*);
 int usbClearHalt(struct UsbHost*, struct UsbDevice*, unsigned endpoint);
+/* Never waits. USB_OK: one finished report of a keyboard (protocol 1) or mouse (2) in report[64],
+ * the next one is requested. USB_BUSY: nothing new. Call until it says USB_BUSY. */
+int usbHidNext(struct UsbHost*, unsigned* record, unsigned* protocol, uint8_t* report, unsigned* bytes);

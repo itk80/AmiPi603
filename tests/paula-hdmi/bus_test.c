@@ -7,6 +7,10 @@
 #define PIN_TXN 3
 #define PIN_D(n) (8+(n))
 #define PISTORM_MODEL_32 32
+#define PISTORM_MODEL_16 16
+#ifndef PPC_PAULA_PS16
+#define PPC_PAULA_PS16 0
+#endif
 #define REG_SLOT 5
 #define REG_ADDR_LO 2
 #define REG_ADDR_HI 3
@@ -37,6 +41,11 @@ static void set_input(void) { inputs++; }
 static void set_output(void) { outputs++; }
 static void write_ps_reg_ps32(unsigned reg,unsigned value) {
     port_writes++;
+    if (reg==REG_ADDR_HI) { assert(value&TXN_READ); issued++; }
+}
+static unsigned port16;
+static void write_ps_reg_ps16(unsigned reg,unsigned value) {
+    port16++;
     if (reg==REG_ADDR_HI) { assert(value&TXN_READ); issued++; }
 }
 static unsigned read_ps_reg_ps32(unsigned reg) { return reg==REG_DATA_HI?0xaabb:0xccdd; }
@@ -106,6 +115,26 @@ int main(void) {
     ready_check_reset=0;
     uint32_t status[4]; psPaulaBusState(status);
     assert(!status[0] && status[2]>=6 && status[3]==0xdff002);
+    // PiStorm16: closed without the build flag; with it word reads through the 16-bit register writes, no slots.
+    paula_poison=0; fail_at=0; slot_active[0]=slot_active[1]=write_pending=0; use_2slot=1;
+    pistorm_model=PISTORM_MODEL_16; ready_check_reset=0; reset_line=1;
+    paulaBusResetEnd(); rc_bus_count+=64;
+    if (!PPC_PAULA_PS16) { assert(!psPaulaBusReady()); early(); puts("PASS PiStorm16 stays closed without PPC_PAULA_PS16"); }
+    else {
+        unsigned p32=port_writes; before=issued; unsigned ev=events; unsigned slot=next_slot;
+        assert(psPaulaSeedDmacon() && last_address==0xdff096 && last_value==(0x8000|(0xccdd&0x020f)));
+        assert(psPaulaSeedCia() && last_address==0xbfe001 && last_value==0xdd && last_bytes==1);
+        assert(psPaulaSnapshot(0x100,16)==16 && last_address==0x13c && last_value==0xccddccdd && last_bytes==4);
+        assert(issued==before+2+32 && events==ev+2+16 && port_writes==p32 && port16==2*(2+32));
+        assert(!bus_owner && !write_pending && !strobe && !slot_active[0] && !slot_active[1] && next_slot==slot);
+        write_pending=1; blocked=1; before=issued;
+        assert(!psPaulaSnapshot(0,16) && issued==before && !bus_owner && paula_bus_result==PB_TXN_TIMEOUT);
+        assert(!psPaulaBusReady()); early(); // Poisoned after the stall, as on PiStorm32.
+        blocked=0; write_pending=0; ready(); fail_at=issued+3; ev=events;
+        assert(!psPaulaSnapshot(0,16) && events==ev+1 && !bus_owner && !strobe); // Half a long is not published.
+        fail_at=0;
+        puts("PASS PiStorm16 with PPC_PAULA_PS16: seeds, 16 longs as 32 word reads, stall poison, no half long");
+    }
     puts("PASS actual bounded bus adapter: early gates issue zero reads; one/two-slot byte/word/long reads and DMACON mask; invalid range rejection");
     puts("PASS lock contention, pending-slot/transaction stalls, reset race and stopped timer all return; RD/input/lock cleanup; timeout poison; no partial snapshot success");
     return 0;

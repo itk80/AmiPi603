@@ -7,18 +7,27 @@
 
 # AmiPi603
 
-AmiPi603 runs AmigaOS 4.1 Final Edition (Classic) on an Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4 (or Compute Module 4) or, from 0.3.0, a Raspberry Pi 5. Its Emu68-based firmware emulates a Blizzard PPC accelerator with a PowerPC 603e in system mode, including an MMU, and supplies native OS4 graphics, storage and network drivers. This is a separate project from Emu68.
+AmiPi603 runs AmigaOS 4.1 Final Edition (Classic) on an Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4 (or Compute Module 4), from 0.3.0 a Raspberry Pi 5 or, from 0.4.0, a Compute Module 5. Its Emu68-based firmware emulates a Blizzard PPC accelerator with a PowerPC 603e in system mode, including an MMU, and supplies native OS4 graphics, storage and network drivers. This is a separate project from Emu68.
 
 AmiPi603 is built on the work of others: [Emu68](https://github.com/michalsc/Emu68) by Michal Schulz, the 68k JIT and firmware this project extends, and the [PiStorm](https://github.com/captain-amygdala/pistorm) by Claude Schwarz, the adapter that puts a Raspberry Pi in the Amiga's CPU socket, here in its [PiStorm32-lite](https://github.com/PiStorm/pistorm32-lite-hardware) form for the Amiga 1200.
 
-## What's new in 0.3.1
+## What's new in 0.4.0
+
+- **USB keyboard and mouse** work as the Amiga's own, with no driver in AmigaOS, beside the Amiga's keyboard and mouse.
+- **USB hubs,** also a hub behind a hub; plug devices in and out while AmigaOS runs.
+- **USB storage read and write on the Raspberry Pi 5.**
+- **Compute Module 5,** and AmigaOS from the **eMMC** of a Compute Module; the USB socket of Compute Module carriers now works. A module with eMMC is written with `rpiboot`: [how](docs/INSTALL.md#compute-module-with-emmc).
+- **Paula sound on HDMI with a PiStorm16.**
+- PiMon 1.1 shows the network address; AmiPi603Update 1.3 explains a failed write.
+- **AmiPi603 Card Maker** makes the card image for the Pi 4, Compute Module 4 and 5 and Pi 5: [Windows](https://github.com/itk80/AmiPi603/releases/download/v0.4.0/AmiPi603-Card-Maker-0.4.0-windows.exe) · [macOS, Apple silicon](https://github.com/itk80/AmiPi603/releases/download/v0.4.0/AmiPi603-Card-Maker-0.4.0-macos.zip) · [how to use it](docs/INSTALL.md#easiest-way-amipi603-card-maker)
+- [Release notes](docs/RELEASE.md)
+
+## Earlier: 0.3.1
 
 - **Wi-Fi on the Raspberry Pi 5,** beside the cable, and **PiWiFi**, a program that lists the networks in reach, joins and forgets them and sets DHCP or fixed TCP/IP values.
 - **Programs update on their own.** AmiPi603Update 1.2 shows the installed and the released version of each program and installs the ones you tick; a release can add programs without a new updater.
 - **Install-Amelinium** fetches the Amelinium web browser from Aminet (icon on the desktop of new cards).
 - Every type 0x76 partition of the SD card is an Amiga disk; faster memory allocation.
-- **AmiPi603 Card Maker** makes the SD card for the Pi 4, Compute Module 4 and Pi 5: [Windows](https://github.com/itk80/AmiPi603/releases/download/v0.3.1/AmiPi603-Card-Maker-0.3.1-windows.exe) · [macOS, Apple silicon](https://github.com/itk80/AmiPi603/releases/download/v0.3.1/AmiPi603-Card-Maker-0.3.1-macos.zip) · [how to use it](docs/INSTALL.md#easiest-way-amipi603-card-maker)
-- [Release notes](docs/RELEASE.md)
 
 ## Earlier: 0.2.7
 
@@ -66,16 +75,16 @@ Amiga 1200, PiStorm32-lite, Raspberry Pi 4, Compute Module 4 or Raspberry Pi 5, 
 
 ## Installation
 
-**Easiest:** download AmiPi603 Card Maker for Windows or macOS (Apple silicon) from the release, put your AmigaOS 4.1 FE Classic ISO, Kickstart 3.1 A1200 ROM and optional official updates in one folder, choose that folder, save an image file and write it to the SD card with Raspberry Pi Imager or balenaEtcher (recommended over writing the card directly from Card Maker); see [INSTALL.md](docs/INSTALL.md#easiest-way-amipi603-card-maker).
+**Easiest:** download AmiPi603 Card Maker for Windows or macOS (Apple silicon) from the release, put your AmigaOS 4.1 FE Classic ISO, Kickstart 3.1 A1200 ROM and optional official updates in one folder, choose that folder, save an image file and write it to the SD card with Raspberry Pi Imager or balenaEtcher; see [INSTALL.md](docs/INSTALL.md#easiest-way-amipi603-card-maker).
 
-Command line: Download the release artifacts for your Amiga (`AmiPi603-0.3.1-ntsc.zip` or `AmiPi603-0.3.1-pal.zip`: they differ only in the Paula clock used for the HDMI audio copy; the NTSC build is tested on the reference A1200, the PAL build has been booted there but not yet tested on a PAL Amiga), then follow [INSTALL.md](docs/INSTALL.md). The image builder creates an installed system on DH0, applies optional owned updates, then adds AmiPi603 drivers. It boots directly into AmigaOS 4.1; do not run the OS4 installer on the card. Optional DH1 is an empty Work volume. On Windows, install Python 3.11 or 3.12 and use the Python launcher:
+Command line: Download the release artifacts for your Amiga (`AmiPi603-0.4.0-ntsc.zip` or `AmiPi603-0.4.0-pal.zip`: they differ only in the Paula clock used for the HDMI audio copy; the NTSC build is tested on the reference A1200, the PAL build has been booted there but not yet tested on a PAL Amiga), then follow [INSTALL.md](docs/INSTALL.md). The image builder creates an installed system on DH0, applies optional owned updates, then adds AmiPi603 drivers. It boots directly into AmigaOS 4.1; do not run the OS4 installer on the card. Optional DH1 is an empty Work volume. On Windows, install Python 3.11 or 3.12 and use the Python launcher:
 
 ```powershell
 py -3.12 -m pip install -r tools/mkcard/requirements.txt
-py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.3.1-pal" --output "AmiPi603.img" --install-mb 2048
+py -3.12 tools/mkcard/amipi603-mkcard.py --iso "OS4FE.iso" --kickstart "kick31.rom" --artifacts "AmiPi603-0.4.0-pal" --output "AmiPi603.img" --install-mb 2048
 ```
 
-`--artifacts` is the unpacked release folder that directly contains `amigappc-sd.device`, `AmiPi603.img` and the other release files (use `AmiPi603-0.3.1-ntsc` for the NTSC build). Windows "Extract All" can create a nested `AmiPi603-0.3.1-pal\AmiPi603-0.3.1-pal` folder: use the inner one. `missing release artifact: amigappc-sd.device` means this path points to the wrong folder.
+`--artifacts` is the unpacked release folder that directly contains `amigappc-sd.device`, `AmiPi603.img` and the other release files (use `AmiPi603-0.4.0-ntsc` for the NTSC build). Windows "Extract All" can create a nested `AmiPi603-0.4.0-pal\AmiPi603-0.4.0-pal` folder: use the inner one. `missing release artifact: amigappc-sd.device` means this path points to the wrong folder.
 
 Write the resulting image with Raspberry Pi Imager or balenaEtcher. Building an image file needs no administrator privileges. Writing a physical card is a separate step.
 
@@ -91,7 +100,7 @@ These are individual runs on one machine, with build and session differences; th
 
 ## Known limitations
 
-Hardware validation covers one A1200 with a PiStorm32-lite, tested with a Raspberry Pi 4 Model B and a Raspberry Pi 5 (this release) and a Compute Module 4 (earlier releases). The Compute Module 5 is not supported yet. On the Pi 5: USB storage is read only and should be plugged in with the power off, the SD card runs at 25 MHz, the Pi 5 needs a working cooler, and audio is the Paula copy on HDMI (no AHI driver). Other models are not claimed. Paula copying cannot observe all custom-chip DMA writes to Chip RAM; it is not a cycle-exact audio capture. The 3D backends share some global resources and have rendering limits. Wi-Fi uses verified chip firmware appended after the ROM in the user-generated initramfs; the release image contains no embedded Wi-Fi blobs. The remote console is unauthenticated and is intended for a trusted network. Not yet verified: joining a Wi-Fi network with the release firmware (Pi 4 and Pi 5), the PAL build on a PAL Amiga, and writing a card with Card Maker on Windows. See the [release notes](docs/RELEASE.md) and the [changelog](CHANGELOG.md).
+Hardware validation covers one A1200 with a PiStorm32-lite, tested with a Raspberry Pi 4 Model B, a Raspberry Pi 5, a Compute Module 4 and a Compute Module 5 (on a board made for the Compute Module 4). USB keyboards and mice work in boot protocol only (no wheel); a USB 3 hub is used as a USB 2.0 hub. On the Pi 5: the SD card runs at 25 MHz, the Pi 5 needs a working cooler, and audio is the Paula copy on HDMI (no AHI driver). Other models are not claimed. Paula copying cannot observe all custom-chip DMA writes to Chip RAM; it is not a cycle-exact audio capture. The 3D backends share some global resources and have rendering limits. Wi-Fi uses verified chip firmware appended after the ROM in the user-generated initramfs; the release image contains no embedded Wi-Fi blobs. The remote console is unauthenticated and is intended for a trusted network. Not yet verified: joining a Wi-Fi network with the release firmware (Pi 4 and Pi 5), the PAL build on a PAL Amiga, and writing a card with Card Maker on Windows. See the [release notes](docs/RELEASE.md) and the [changelog](CHANGELOG.md).
 
 ## Credits
 

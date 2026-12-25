@@ -2,6 +2,9 @@
 #include "config.h"
 #if PPC_BOARD && PPC_USB
 #include "usb_xhci.h"
+#if PPC_USB_DWC2
+#include "usb_dwc2.h"   /* the other host controller behind the same entry points */
+#endif
 
 // xHCI 1.2b chapters 4-6. Single owner; one outstanding TD/command. All waits
 // use elapsed time and a stuck-clock guard, not a CPU-speed-dependent poll limit.
@@ -23,7 +26,8 @@ const char* usbEnumStepName(unsigned step)
         "enable-slot", "address-device", "get-device-8", "evaluate-ep0", "get-device-18",
         "get-config-9", "get-config-full", "hub-validate", "set-configuration", "get-hub-descriptor",
         "configure-hub-slot", "port-power", "power-good-wait", "get-port-status", "clear-port-change",
-        "child-reset", "child-reset-wait", "child-reset-recovery", "configure-bulk", "get-max-lun", "child-debounce"};
+        "child-reset", "child-reset-wait", "child-reset-recovery", "configure-bulk", "get-max-lun", "child-debounce",
+        "configure-hid"};
     return step < sizeof(names)/sizeof(*names) ? names[step] : "unknown";
 }
 static void step(struct UsbHost* h, unsigned stage, unsigned detail)
@@ -59,6 +63,9 @@ static int waitBits(struct UsbHost* h, unsigned r, uint32_t mask, uint32_t bits,
 }
 int usbHostStop(struct UsbHost* h)
 {
+#if PPC_USB_DWC2
+    if (usbDwc2Owns(h)) { return usbDwc2Stop(h); }
+#endif
     wr(h, h->op, rd(h, h->op) & ~1u);
     int r = waitBits(h, h->op + 4, 1, 1, 100000);
     h->running = 0;
@@ -105,6 +112,22 @@ static int event(struct UsbHost* h, uint8_t out[16])
     }
     return 1;
 }
+/* The report of a keyboard or mouse may finish while another transfer or a command is awaited. */
+static int hidEvent(struct UsbHost* h, const uint8_t* e)
+{
+    uint64_t p = usbLe64(e); uint32_t s = usbLe32(e + 8), slot = usbLe32(e + 12) >> 24;
+    for (unsigned i = 0; i < USB_PORTS; i++) {
+        struct UsbDevice* d = &h->device[i];
+        for (unsigned k = 0; d->slot == slot && k < d->hid_count; k++) {
+            if (d->hid[k].pending != p) { continue; }
+            unsigned residue = s & 0xffffff;
+            d->hid[k].pending = 0; d->hid[k].done = 1; d->hid[k].code = s >> 24;
+            d->hid[k].bytes = residue > d->hid[k].packet ? 0 : d->hid[k].packet - residue;
+            return 1;
+        }
+    }
+    return 0;
+}
 static int completion(struct UsbHost* h, unsigned type, unsigned slot, unsigned endpoint,
                       const uint64_t* pointers, unsigned n, unsigned port, uint32_t* result,
                       unsigned* completed_slot)
@@ -116,7 +139,7 @@ static int completion(struct UsbHost* h, unsigned type, unsigned slot, unsigned 
         if (port) {
             uint32_t port_state = rd(h, h->op + 0x400 + 16 * (port - 1));
             struct UsbDevice* device = &h->device[port - 1];
-            if (!(port_state & 1) || ((device->configured || device->hub_ports) && (port_state & (1u << 17)))) {
+            if (!(port_state & 1) || ((device->configured || device->hub_ports || device->hid_count) && (port_state & (1u << 17)))) {
                 h->dirty |= 1u << (port - 1); device->configured = device->connected = 0;
                 return USB_ABSENT;
             }
@@ -128,7 +151,10 @@ static int completion(struct UsbHost* h, unsigned type, unsigned slot, unsigned 
             int match = 0;
             for (unsigned i = 0; i < n; i++) { match |= usbLe64(e) == pointers[i]; }
             if (et != type || !match || (slot && c >> 24 != slot) ||
-                (type == 32 && ((c >> 16) & 31) != endpoint)) { h->stale_events++; continue; }
+                (type == 32 && ((c >> 16) & 31) != endpoint)) {
+                if (et != 32 || !hidEvent(h, e)) { h->stale_events++; }
+                continue;
+            }
             *result = s; h->completion_code=s>>24;
             if (completed_slot) { *completed_slot = c >> 24; }
             switch (s >> 24) {
@@ -244,7 +270,7 @@ static int hubStatus(struct UsbHost*,struct UsbDevice*,unsigned,uint32_t*);
 static int connected(struct UsbHost* h, struct UsbDevice* d)
 {
     uint32_t p = rd(h, h->op + 0x400 + 16 * (d->port - 1));
-    if (!(p & 1) || ((d->configured || d->hub_ports) && (p & (1u << 17)))) {
+    if (!(p & 1) || ((d->configured || d->hub_ports || d->hid_count) && (p & (1u << 17)))) {
         h->dirty |= 1u << (d->port - 1); d->configured = d->connected = 0;
         return 0;
     }
@@ -266,9 +292,14 @@ static int resetEndpoint(struct UsbHost* h, struct UsbDevice* d, unsigned ep, st
     uint64_t next = dma(h, ring->trb[ring->next], 16) | ring->cycle;
     return command(h, 16, d->slot, ep, next, 0);
 }
+/* Not inlined: GCC 15 loses the bound of the copy below inside its callers and reports an overflow */
+__attribute__((noinline))
 int usbControl(struct UsbHost* h, struct UsbDevice* d, uint8_t type, uint8_t request,
                uint16_t value, uint16_t index, void* data, unsigned size, unsigned* actual)
 {
+#if PPC_USB_DWC2
+    if (usbDwc2Owns(h)) { return usbDwc2Control(h, d, type, request, value, index, data, size, actual); }
+#endif
     if (!actual) { return USB_RANGE; }
     *actual = 0;
     if (h->failed || !h->running || !d->connected) { return USB_ABSENT; }
@@ -312,6 +343,9 @@ int usbControl(struct UsbHost* h, struct UsbDevice* d, uint8_t type, uint8_t req
 }
 int usbBulk(struct UsbHost* h, struct UsbDevice* d, int in, void* data, unsigned size, unsigned* actual)
 {
+#if PPC_USB_DWC2
+    if (usbDwc2Owns(h)) { return usbDwc2Bulk(h, d, in, data, size, actual); }
+#endif
     if (!actual) { return USB_RANGE; }
     *actual = 0;
     if (h->failed || !h->running || !d->configured) { return USB_ABSENT; }
@@ -333,6 +367,9 @@ int usbBulk(struct UsbHost* h, struct UsbDevice* d, int in, void* data, unsigned
 }
 int usbClearHalt(struct UsbHost* h, struct UsbDevice* d, unsigned endpoint)
 {
+#if PPC_USB_DWC2
+    if (usbDwc2Owns(h)) { return usbDwc2ClearHalt(h, d, endpoint); }
+#endif
     unsigned n;
     int r = usbControl(h, d, 2, 1, 0, (uint16_t)endpoint, 0, 0, &n);
     if (r) { return r; }
@@ -373,6 +410,74 @@ static int descriptor(struct UsbHost* h, struct UsbDevice* d, unsigned type, voi
 {
     return usbControl(h, d, 0x80, 6, (uint16_t)(type << 8), 0, p, bytes, actual);
 }
+static void hidQueue(struct UsbHost* h, struct UsbDevice* d, unsigned k)
+{
+    usbZero(d->report[k], sizeof(d->report[k])); publish(h, d->report[k], sizeof(d->report[k]));
+    d->hid[k].pending = enqueue(h, &d->ring[1 + k], dma(h, d->report[k], d->hid[k].packet),
+                                d->hid[k].packet, TYPE(1) | IOC | 4);
+    wr(h, h->doorbell + d->slot * 4, dci(d->hid[k].endpoint)); h->transfers++;
+}
+/* Boot keyboards and mice: interface class 3, subclass 1, protocol 1 or 2, alternate 0, with an
+ * interrupt IN endpoint. Up to two per device (a wireless receiver carries both).
+ * USB_UNSUPPORTED: no such interface, the caller goes on to mass storage.
+ * Limit: boot protocol only, no LEDs, no hub inside a keyboard; report descriptors when needed. */
+static int hidConfigure(struct UsbHost* h, struct UsbDevice* d, const uint8_t* desc, unsigned length)
+{
+    unsigned ctx = h->context_bytes, count = 0, open = 0, highest = 0, n;
+    uint8_t interface[2] = {0, 0}, interval[2] = {0, 0}; uint32_t add = 1;
+    for (unsigned i = 9; i < length;) {
+        unsigned len = desc[i], type = i + 1 < length ? desc[i + 1] : 0;
+        if (len < 2 || len > length - i) { return USB_PROTOCOL; }
+        if (type == 4 && len >= 9) {
+            open = count < 2 && !desc[i + 3] && desc[i + 5] == 3 && desc[i + 6] == 1 &&
+                   (desc[i + 7] == 1 || desc[i + 7] == 2);
+            if (open) { d->hid[count].protocol = desc[i + 7]; interface[count] = desc[i + 2]; }
+        } else if (open && type == 5 && len >= 7 && (desc[i + 3] & 3) == 3 && (desc[i + 2] & 0x80)) {
+            unsigned packet = usbLe16(desc + i + 4) & 0x7ff;
+            if (!packet || packet > sizeof(d->report[0]) || !(desc[i + 2] & 15)) { return USB_UNSUPPORTED; }
+            d->hid[count].endpoint = desc[i + 2]; d->hid[count].packet = packet; interval[count] = desc[i + 6];
+            count++; open = 0;
+        }
+        i += len;
+    }
+    if (!count) { return USB_UNSUPPORTED; }
+    usbZero(d->input, sizeof(d->input));
+    for (unsigned k = 0; k < count; k++) {
+        unsigned e = dci(d->hid[k].endpoint), b = interval[k] ? interval[k] : 1, period = 3;
+        uint8_t* p = d->input + (e + 1) * ctx;
+        add |= 1u << e; if (e > highest) { highest = e; }
+        endpointContext(p, 7, d->hid[k].packet, 0, dma(h, d->ring[1 + k].trb, sizeof(d->ring[1 + k].trb)));
+        /* Interval is 2^n * 125 us. High speed gives n+1; low and full speed give milliseconds. */
+        if (d->speed == 3) { period = b > 16 ? 15 : b - 1; }
+        else { while (period < 10 && (1u << (period - 2)) <= b) { period++; } }
+        usbPutLe32(p, period << 16);
+        usbPutLe32(p + 16, d->hid[k].packet | d->hid[k].packet << 16); /* average TRB length, max ESIT payload */
+    }
+    usbPutLe32(d->input + 4, add);
+    acquire(h, d->output, sizeof(d->output));
+    usbCopy(d->input + ctx, d->output, ctx);
+    usbPutLe32(d->input + ctx + 12, 0);
+    usbPutLe32(d->input + ctx, d->route | d->speed << 20 | highest << 27);
+    usbPutLe32(d->input + ctx + 4, d->port << 16);
+    publish(h, d->input, sizeof(d->input));
+    step(h, USB_ENUM_HID, count);
+    int r = command(h, 12, d->slot, 0, dma(h, d->input, sizeof(d->input)), 0);
+    if (r) { return r; }
+    step(h, USB_ENUM_SET_CONFIG, 0);
+    r = usbControl(h, d, 0, 9, d->configuration, 0, 0, 0, &n);
+    if (r) { return r; }
+    for (unsigned k = 0; k < count; k++) {
+        step(h, USB_ENUM_HID, 0x100 | interface[k]);
+        r = usbControl(h, d, 0x21, 0x0b, 0, interface[k], 0, 0, &n); /* SET_PROTOCOL: boot */
+        if (r) { return r; }
+        /* SET_IDLE 0: a report only when something changes. Mice may refuse it. */
+        r = usbControl(h, d, 0x21, 0x0a, 0, interface[k], 0, 0, &n);
+        if (r && r != USB_STALL) { return r; }
+    }
+    d->device_class = 3; d->hid_count = count;
+    for (unsigned k = 0; k < count; k++) { hidQueue(h, d, k); }
+    return USB_OK;
+}
 static int enumerate(struct UsbHost* h, struct UsbDevice* d)
 {
     uint8_t desc[4096]; unsigned n, slot, ctx = h->context_bytes;
@@ -397,7 +502,7 @@ static int enumerate(struct UsbHost* h, struct UsbDevice* d)
     p = rd(h, preg);
     if (!(p & 1)) { return USB_ABSENT; }
     d->speed = (p >> 10) & 15;
-    if (!(p & 2) || d->speed < 1 || d->speed > 4 || d->speed == 2) { return USB_UNSUPPORTED; }
+    if (!(p & 2) || d->speed < 1 || d->speed > 4) { return USB_UNSUPPORTED; }
     step(h,USB_ENUM_ROOT_RECOVERY,0);
     int recovery=delay(h,10000); if(recovery) return recovery;
     }
@@ -411,12 +516,10 @@ static int enumerate(struct UsbHost* h, struct UsbDevice* d)
     usbPutLe64(h->dcbaa + slot * 8, dma(h, d->output, sizeof(d->output)));
     publish(h, d->output, sizeof(d->output)); publish(h, h->dcbaa, sizeof(h->dcbaa));
     usbPutLe32(d->input + 4, 3);
-    usbPutLe32(d->input + ctx, d->hub_port | d->speed << 20 | 1u << 27);
+    usbPutLe32(d->input + ctx, d->route | d->speed << 20 | 1u << 27);
     usbPutLe32(d->input + ctx + 4, d->port << 16);
-    if(d->parent && (d->speed==1 || d->speed==2)) {
-        struct UsbDevice* hub=&h->device[d->parent-1];
-        usbPutLe32(d->input+ctx+8,hub->slot | d->hub_port<<8);
-    }
+    /* Low and full speed behind a hub: the transaction translator is the nearest high speed hub upstream. */
+    if(d->parent && (d->speed==1 || d->speed==2)) usbPutLe32(d->input+ctx+8,d->tt);
     unsigned packet = d->speed == 4 ? 512 : d->speed == 3 ? 64 : 8;
     endpointContext(d->input + 2 * ctx, 4, packet, 0, dma(h, d->ring[0].trb, sizeof(d->ring[0].trb)));
     publish(h, d->input, sizeof(d->input));
@@ -453,10 +556,12 @@ static int enumerate(struct UsbHost* h, struct UsbDevice* d)
     d->configuration = desc[5];
     if(d->device_class==9) {
         step(h,USB_ENUM_HUB_VALIDATE,0);
-        /* Pi 4 has one root-attached high-speed four-port USB2 hub. Nested
-         * hubs and SuperSpeed hubs require more topology/TT handling. */
-        if(d->parent || d->speed!=3 || d->hub_protocol>2) return USB_UNSUPPORTED;
-        for(unsigned i=0;i<h->ports;i++) if(&h->device[i]!=d && h->device[i].hub_ports) return USB_UNSUPPORTED;
+        /* High and full speed hubs, at a root port or behind another hub; the route string has five tiers.
+         * Limit: SuperSpeed hubs are declined on purpose. A hub that is never configured leaves its
+         * downstream ports unpowered, so a USB 3 device behind it falls back to the USB 2.0 half of the same
+         * hub, which is served. That is what the USB 3 specification describes; not verified on hardware.
+         * Add the SuperSpeed hub class (Set Hub Depth, its port status format) when 5 Gbit/s behind a hub matters. */
+        if((d->speed!=1 && d->speed!=3) || d->hub_protocol>2 || d->route>>16) return USB_UNSUPPORTED;
         /* EP0-only hub: validate the alt-zero status-change descriptor but
          * do not configure its interrupt endpoint or submit interrupt TDs.
          * GET_PORT_STATUS supplies all change information needed here. */
@@ -482,7 +587,7 @@ static int enumerate(struct UsbHost* h, struct UsbDevice* d)
         r=usbControl(h,d,0,9,(uint16_t)d->configuration,0,0,0,&n);if(r)return r;
         step(h,USB_ENUM_HUB_DESCRIPTOR,0);
         r=usbControl(h,d,0xa0,6,0x2900,0,desc,9,&n);
-        if(r || n!=9 || desc[1]!=0x29 || desc[0]<9 || !desc[2] || desc[2]>4 || h->ports+desc[2]>USB_PORTS)
+        if(r || n!=9 || desc[1]!=0x29 || desc[0]<9 || !desc[2] || desc[2]>15)
             return r?r:USB_UNSUPPORTED;
         unsigned ports=desc[2],think=(usbLe16(desc+3)>>5)&3,power_ms=desc[5]*2;
         d->hub_power_ms=power_ms; d->hub_think=think;
@@ -503,6 +608,8 @@ static int enumerate(struct UsbHost* h, struct UsbDevice* d)
         r=delay(h,power_ms*1000);if(r)return r;
         d->hub_ports=ports;return USB_OK;
     }
+    r = hidConfigure(h, d, desc, length);
+    if (r != USB_UNSUPPORTED) { return r; }
     int selected = 0, found = 0; unsigned last_ep = 0, companions = 0;
     for (unsigned i = 9; i < length;) {
         unsigned len = desc[i], type = i + 1 < length ? desc[i + 1] : 0;
@@ -553,7 +660,7 @@ static int enumerate(struct UsbHost* h, struct UsbDevice* d)
     acquire(h, d->output, sizeof(d->output));
     usbCopy(d->input + ctx, d->output, ctx);
     usbPutLe32(d->input+ctx+12,0);
-    usbPutLe32(d->input + ctx, d->hub_port | d->speed << 20 | highest << 27);
+    usbPutLe32(d->input + ctx, d->route | d->speed << 20 | highest << 27);
     usbPutLe32(d->input + ctx + 4, d->port << 16);
     endpointContext(d->input + (in + 1) * ctx, 6, d->packet_in, d->burst_in,
                     dma(h, d->ring[1].trb, sizeof(d->ring[1].trb)));
@@ -611,7 +718,7 @@ static int hubReset(struct UsbHost* h,struct UsbDevice* hub,unsigned port,unsign
             r=usbControl(h,hub,0x23,1,20,(uint16_t)port,0,0,&n);if(r)return r;
             step(h,USB_ENUM_CHILD_RECOVERY,port);
             r=delay(h,10000);if(r)return r;
-            return *speed==2?USB_UNSUPPORTED:USB_OK;
+            return USB_OK;
         }
         if(h->io.micros(h->io.context)-start>=200000) {
             h->completion_code=0;h->timeouts++;return USB_TIMEOUT;
@@ -642,7 +749,9 @@ static void failed(struct UsbHost* h,unsigned record,int result)
      * the failing operation's completion record. */
     p->step=h->enum_step;p->detail=h->enum_detail;p->cc=h->completion_code;p->command=h->command_type;
     p->reason=(unsigned)result;p->failures++;
-    p->state=h->failed || p->attempts>=USB_ENUM_TRIES?USB_ENUM_FAILED:USB_ENUM_BACKOFF;
+    /* A declined hub (SuperSpeed, too deep) stays declined: no further resets until it is plugged in again. */
+    int declined=result==USB_UNSUPPORTED && h->enum_step==USB_ENUM_HUB_VALIDATE;
+    p->state=h->failed || declined || p->attempts>=USB_ENUM_TRIES?USB_ENUM_FAILED:USB_ENUM_BACKOFF;
     p->retry_at=h->io.micros(h->io.context)+1000000;
     h->errors++;h->last_error=(unsigned)result;
 }
@@ -657,21 +766,37 @@ static int discard(struct UsbHost* h,struct UsbDevice* d)
     d->vendor=vendor;d->product=product;d->hub_status=status;d->hub_power_ms=power;d->hub_think=think;
     return 0;
 }
+/* Every descendant: a hub's own children go before it. The tree is at most five hubs deep. */
 static int retireChildren(struct UsbHost* h,unsigned parent,int disconnected)
 {
-    for(unsigned i=h->ports;i<USB_PORTS;i++) if(h->device[i].parent==parent+1) {
-        int r=disconnected?retire(h,&h->device[i]):discard(h,&h->device[i]);if(r)return r;
+    for(unsigned i=h->ports;i<USB_PORTS;i++) if(i!=parent && h->device[i].parent==parent+1) {
+        int r=retireChildren(h,i,disconnected);if(r)return r;
+        r=disconnected?retire(h,&h->device[i]):discard(h,&h->device[i]);if(r)return r;
         if(disconnected)observe(h,i,0,0);
         else if(h->port_state[i].present) {h->port_state[i].state=USB_ENUM_PENDING;h->port_state[i].attempts=0;}
     }
     return 0;
 }
+/* The record of the device on a hub port, or USB_PORTS. Records come from the pool after the root ports.
+ * The port of the first hub keeps the record it always had (root ports + port - 1), so storage unit
+ * numbers behind the Pi 4 internal hub stay where they were.
+ * Limit: when the pool is empty the device is not enumerated until another one leaves; raise
+ * USB_PORTS (and with it the storage unit table) when more devices at once are wanted. */
+static unsigned childRecord(struct UsbHost* h,unsigned parent,unsigned port,int take)
+{
+    for(unsigned i=h->ports;i<USB_PORTS;i++)
+        if(h->device[i].parent==parent+1 && h->device[i].hub_port==port)return i;
+    if(!take)return USB_PORTS;
+    for(unsigned n=0,i=h->ports+port-1;n<=USB_PORTS-h->ports;n++,i=h->ports+n-1) {
+        if(i<USB_PORTS && !h->device[i].slot && !h->device[i].parent && !h->port_state[i].present)return i;
+    }
+    return USB_PORTS;
+}
 static int pollHub(struct UsbHost* h,unsigned parent)
 {
     struct UsbDevice* hub=&h->device[parent];
+    unsigned tier=0;for(uint32_t x=hub->route;x;x>>=4)tier++;
     for(unsigned port=1;port<=hub->hub_ports;port++) {
-        unsigned record=h->ports+port-1;
-        struct UsbDevice* d=&h->device[record];struct UsbPortState* ps=&h->port_state[record];
         uint32_t status=0;unsigned n;
         step(h,USB_ENUM_PORT_STATUS,port);
         int r=hubStatus(h,hub,port,&status);if(r)return r;
@@ -680,13 +805,24 @@ static int pollHub(struct UsbHost* h,unsigned parent)
             step(h,USB_ENUM_PORT_CHANGE,port);
             r=usbControl(h,hub,0x23,1,(uint16_t)bit,(uint16_t)port,0,0,&n);if(r)return r;
         }
+        unsigned record=childRecord(h,parent,port,0);
+        if(record==USB_PORTS) {
+            if(!(status&1))continue;
+            record=childRecord(h,parent,port,1);
+            if(record==USB_PORTS)continue;
+        }
+        struct UsbDevice* d=&h->device[record];struct UsbPortState* ps=&h->port_state[record];
         observe(h,record,status&1,changed);
-        if(d->slot && (!(status&1) || changed || !d->connected)) {
-            int lost=!d->connected && !changed && (status&1);
+        if(!(status&1) || ((changed || !d->connected) && d->slot)) {
+            int lost=d->slot && !d->connected && !changed && (status&1);
+            r=retireChildren(h,record,1);if(r)return r;
             r=retire(h,d);if(r)return r;
             if(lost) { ps->state=USB_ENUM_BACKOFF;ps->retry_at=h->io.micros(h->io.context)+1000000; }
+            if(!(status&1))continue; /* the record is free again */
         }
         d->parent=parent+1;d->hub_port=port;d->port=hub->port;d->hub_status=status;
+        d->route=hub->route | (port>15?15:port)<<(4*tier);
+        d->tt=hub->speed==3?hub->slot | port<<8:hub->tt;
         if(!retryDue(h,ps))continue;
         ps->attempts++;d->generation++;
         r=hubReset(h,hub,port,&d->speed);
@@ -699,14 +835,51 @@ static int pollHub(struct UsbHost* h,unsigned parent)
         } else ps->state=USB_ENUM_READY;
     }return 0;
 }
-int usbHostPoll(struct UsbHost* h)
+static void drain(struct UsbHost* h)
 {
-    if (!h->running || h->failed) { return USB_IO; }
-    if (h->busy) { return USB_BUSY; }
     uint8_t e[16]; unsigned budget = USB_RING_TRBS;
     while (budget-- && event(h, e)) {
-        if (((usbLe32(e + 12) >> 10) & 63) != 34) { h->stale_events++; }
+        unsigned type = (usbLe32(e + 12) >> 10) & 63;
+        if (type != 34 && !(type == 32 && hidEvent(h, e))) { h->stale_events++; }
     }
+}
+int usbHidNext(struct UsbHost* h, unsigned* record, unsigned* protocol, uint8_t* report, unsigned* bytes)
+{
+#if PPC_USB_DWC2
+    if (usbDwc2Owns(h)) { return usbDwc2HidNext(h, record, protocol, report, bytes); }
+#endif
+    if (!h->running || h->failed) { return USB_IO; }
+    if (h->busy) { return USB_BUSY; }
+    drain(h);
+    for (unsigned i = 0; i < USB_PORTS; i++) {
+        struct UsbDevice* d = &h->device[i];
+        for (unsigned k = 0; k < d->hid_count; k++) {
+            if (!d->hid[k].done) { continue; }
+            d->hid[k].done = 0;
+            if (d->hid[k].code != 1 && d->hid[k].code != 13) {
+                /* Halted endpoint or a device that went away: usbHostPoll retires it and
+                 * enumerates again after the backoff. */
+                d->connected = 0; h->errors++;
+                if (!d->parent) { h->dirty |= 1u << (d->port - 1); }
+                continue;
+            }
+            acquire(h, d->report[k], sizeof(d->report[k]));
+            usbCopy(report, d->report[k], d->hid[k].bytes);
+            *record = i; *protocol = d->hid[k].protocol; *bytes = d->hid[k].bytes;
+            hidQueue(h, d, k);
+            return USB_OK;
+        }
+    }
+    return USB_BUSY;
+}
+int usbHostPoll(struct UsbHost* h)
+{
+#if PPC_USB_DWC2
+    if (usbDwc2Owns(h)) { return usbDwc2Poll(h); }
+#endif
+    if (!h->running || h->failed) { return USB_IO; }
+    if (h->busy) { return USB_BUSY; }
+    drain(h);
     for (unsigned i = 0; i < h->ports; i++) {
         struct UsbDevice* d=&h->device[i];struct UsbPortState* ps=&h->port_state[i];
 #if PI5_USB
@@ -747,7 +920,12 @@ int usbHostPoll(struct UsbHost* h)
 #endif
         }
     }
-    for(unsigned i=0;i<h->ports;i++) if(h->device[i].hub_ports && h->port_state[i].state==USB_ENUM_READY) {
+    /* Hubs tier by tier, so that a hub is seen by its parent before it is asked about its own ports. */
+    for(unsigned tier=0;tier<=5;tier++) for(unsigned i=0;i<USB_PORTS;i++) {
+        struct UsbDevice* hub=&h->device[i];unsigned depth=0;
+        if(!hub->hub_ports || h->port_state[i].state!=USB_ENUM_READY)continue;
+        for(uint32_t x=hub->route;x;x>>=4)depth++;
+        if(depth!=tier)continue;
         int r=pollHub(h,i);
         if(r) {
             if(h->failed)return r;

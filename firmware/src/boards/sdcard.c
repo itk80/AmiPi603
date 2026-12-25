@@ -45,6 +45,8 @@
     With PPC_SD_BOOT the first FAT partition (the boot files of the Pi) is a second slice, see 0x48.
 
     The controller is the second SDHCI of the BCM2711 (EMMC2), polled, one command at a time.
+    A Compute Module with eMMC has no card slot: when CMD8 gets no answer the eMMC bring-up is tried (CMD1,
+    host-assigned address, SWITCH to four data lines, size from EXT_CSD), 25 MHz. Sector commands are the same.
     Commands 1/2 remain synchronous. Async PIO uses core 1 and a retained ARM-only bounce buffer; no DMA.
 */
 
@@ -124,6 +126,7 @@ static uint32_t base_clock, drive_start, drive_size, reg_lba, reg_count, reg_buf
 static _Atomic uint32_t status = ST_ABSENT;
 static uint8_t tried, block_addressed, whole_card, pending, latched, multi_active;
 static uint8_t high_speed, high_speed_failed, fallback_reported;
+static uint8_t mmc, probing;                    /* eMMC of a Compute Module; a quiet CMD8 probe */
 #if SD_READ_RECOVERY
 /* Only a failed read may request these changes. Never change clocks
    in flight, replay a write or continue with unchecked media. */
@@ -350,6 +353,7 @@ static int wait(int reg, uint32_t mask, int set, uint64_t timeout_us)
 static int failure(uint32_t error)
 {
     if (gate() & SD_ABORT) { io_error = ST_IO; return 0; }
+    if (probing && error == ST_TIMEOUT && !io_error) { io_error = error; return 0; }   /* no answer: maybe eMMC */
     if (!io_error) {
         kprintf("[SD] fail cmd %d %s resp %08x status %08x interrupt %08x error %d\n",
                 active_cmd, phase, rd(RESP0), rd(STATUS), rd(INTERRUPT), error);
@@ -413,11 +417,11 @@ static int command_until(uint32_t cmd, uint32_t arg, uint64_t end)
     if (!event(INT_CMD_DONE, remaining(end, 1000000)))
         return 0;
     response = rd(RESP0);
-    if (active_cmd == 3) {                     /* R6: RCA and the three low status error bits */
+    if (active_cmd == 3 && !mmc) {             /* R6: RCA and the three low status error bits */
         if ((response & 0xe000) || !(response & 0xffff0000))
             return failure(ST_CARD);
     }
-    else if (active_cmd == 8) {                /* R7: voltage and check pattern */
+    else if (active_cmd == 8 && !(cmd & 0x00200000)) { /* R7: voltage and check pattern; with data it is eMMC EXT_CSD */
         if ((response & 0xfff) != (arg & 0xfff))
             return failure(ST_CARD);
     }
@@ -498,7 +502,7 @@ static int transfer_data(uint32_t cmd, uint32_t arg, uint32_t count, uint32_t bl
 
     multi_active = 0;
 #if SD_PRE_ERASE
-    if (write && count > 1) {
+    if (write && count > 1 && !mmc) {
         if (!command(CMD(55, R1), rca))
             return 0;
         if (!(rd(RESP0) & (1u << 5)))           /* APP_CMD: never send ordinary SET_BLOCK_COUNT */
@@ -645,12 +649,38 @@ static int card_init_once(void)
     delay_us(5000);
 
     /* require CMD8; pre-2.0 SD cards are not supported by this path. */
-    if (!command(CMD(0, R_NONE), 0) || !command(CMD(8, R1), 0x1aa))
+    /* A drive already bound as an SD card stays one: its silent CMD8 is a failure, as before. */
+    probing = !drive_size || mmc;
+    mmc = 0;
+    if (!command(CMD(0, R_NONE), 0)) {
+        probing = 0;
         return 0;
+    }
+    r1 = command(CMD(8, R1), 0x1aa);
+    r2 = probing;
+    probing = 0;
+    if (!r1) {
+        /* No answer to CMD8: the eMMC of a Compute Module (no card slot there), or nothing at all.
+           Any other CMD8 failure stays an SD failure. */
+        if (!r2 || io_error != ST_TIMEOUT || (gate() & SD_DENIED))
+            return 0;
+        phase = "probe-reset";
+        wr(CONTROL1, rd(CONTROL1) | (1u << 25));
+        if (!wait(CONTROL1, 1u << 25, 0, 100000)) {
+            io_error = 0;
+            return failure(ST_TIMEOUT);
+        }
+        wr(INTERRUPT, 0xffffffff);
+        io_error = 0;
+        mmc = 1;
+        if (!command(CMD(0, R_NONE), 0))
+            return 0;
+    }
     for (int i = 0; i < 200 && !(ocr & 0x80000000); i++)
     {
         if (i) delay_us(10000);
-        if (!command(CMD(55, R1), 0) || !command(CMD(41, R3), 0x40ff8000))
+        if (mmc ? !command(CMD(1, R3), 0x40ff8000)
+                : !command(CMD(55, R1), 0) || !command(CMD(41, R3), 0x40ff8000))
             return 0;
         ocr = rd(RESP0);                        /* R3: OCR, not card status */
     }
@@ -669,14 +699,14 @@ static int card_init_once(void)
         }
         if (!drive_size) cid[i] = rd(RESP0 + 4 * i);
     }
-    if (!command(CMD(3, R1), 0))
+    if (!command(CMD(3, R1), mmc ? 0x00010000 : 0))   /* eMMC: the host gives the address */
         return 0;
-    rca = rd(RESP0) & 0xffff0000;
+    rca = mmc ? 0x00010000 : rd(RESP0) & 0xffff0000;
     if (!command(CMD(9, R2), rca))
         return 0;
     /* CSD, as the controller leaves it: without the CRC, bit 8 of the register at bit 0 of RESP0 */
     r1 = rd(RESP0 + 4); r2 = rd(RESP0 + 8); r3 = rd(RESP0 + 12);
-    switch ((r3 >> 22) & 3) {
+    switch (mmc ? 0 : (r3 >> 22) & 3) {       /* eMMC: the old formula, or EXT_CSD below */
         case 0:
             capacity = (uint64_t)((((r2 & 3) << 10) | (r1 >> 22)) + 1)
                        << (((r1 >> 7) & 7) + 2 + ((r2 >> 8) & 15));
@@ -687,16 +717,20 @@ static int card_init_once(void)
             phase = "csd-version";
             return failure(ST_CARD);
     }
-    /* the port has a 32-bit sector count; reject capacities it cannot represent. */
-    if (!capacity || capacity > 0xffffffffu || (!block_addressed && capacity > 0x800000u)) {
-        phase = "csd-capacity";
-        return failure(ST_CARD);
-    }
-    card_sectors = capacity;
-
-    if (!command(CMD(7, R1B), rca) || !command(CMD(55, R1), rca) || !command(CMD(6, R1), 2))
+    if (!command(CMD(7, R1B), rca))
         return 0;
-    wr(CONTROL0, rd(CONTROL0) | 2);             /* four data lines, after ACMD6 accepted */
+    if (mmc) {
+        /* SWITCH: EXT_CSD byte 183 (BUS_WIDTH) = 1, four data lines. SWITCH_ERROR shows in the status after. */
+        if (!command(CMD(6, R1B), 0x03b70100) || !card_ready())
+            return 0;
+        if (rd(RESP0) & (1u << 7)) {
+            phase = "mmc-width";
+            return failure(ST_CARD);
+        }
+    }
+    else if (!command(CMD(55, R1), rca) || !command(CMD(6, R1), 2))
+        return 0;
+    wr(CONTROL0, rd(CONTROL0) | 2);             /* four data lines, after ACMD6 or SWITCH accepted */
 #if SD_READ_RECOVERY
     if (!set_clock(slow_read_clock ? 12500000 : 25000000))
 #else
@@ -705,8 +739,23 @@ static int card_init_once(void)
         return 0;
     if (!block_addressed && !command(CMD(16, R1), 512))
         return 0;
+    if (mmc && block_addressed) {               /* above 2 GB the size is SEC_COUNT of EXT_CSD */
+        if (!transfer_data(CMD(8, READ1), 0, 1, 512, scratch, 0))
+            return 0;
+        capacity = le32(scratch + 212);
+    }
+    /* the port has a 32-bit sector count; reject capacities it cannot represent. */
+    if (!capacity || capacity > 0xffffffffu || (!block_addressed && capacity > 0x800000u)) {
+        phase = "csd-capacity";
+        return failure(ST_CARD);
+    }
+    card_sectors = capacity;
 
-    if (!select_high_speed() || !transfer(0, 1, scratch, 0))
+    /* eMMC stays at 25 MHz: its high speed switch is another command, not tried on hardware yet. */
+    if (mmc) kprintf("[SD] eMMC: 25 MHz, four data lines\n");
+    else if (!select_high_speed())
+        return 0;
+    if (!transfer(0, 1, scratch, 0))
         return 0;
     if (scratch[510] == 0x55 && scratch[511] == 0xaa)
     {

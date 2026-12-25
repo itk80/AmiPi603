@@ -109,6 +109,10 @@
 #ifndef PPC_PAULA_HDMI
 #define PPC_PAULA_HDMI 0
 #endif
+// Experimental: the Paula copy on PiStorm16 too (bounded reads and write observation).
+#ifndef PPC_PAULA_PS16
+#define PPC_PAULA_PS16 0
+#endif
 #ifndef PPC_PAULA_HDMI_AUTOSTART
 #define PPC_PAULA_HDMI_AUTOSTART 0
 #endif
@@ -248,12 +252,29 @@
 #endif
 
 /* Memory of the Blizzard PPC board, from 0x40000000: 256MB as the real board takes (two 128MB modules), or 512MB
-   (0x20000000), which needs a flash that sizes that much, see boards/blizzardppc.c. */
+   (0x20000000), which needs a flash that sizes that much, see boards/blizzardppc.c.
+   Experiment, Pi 5 only (-DBPPC_RAM_EXPERIMENT=1): any multiple of 64MB up to 960MB (0x3c000000); what fits beside
+   the emulator's own memory is checked at start (aarch64/start.c). */
 #ifndef BPPC_RAM_SIZE
 #define BPPC_RAM_SIZE           0x10000000u
 #endif
+#ifndef BPPC_RAM_EXPERIMENT
+#define BPPC_RAM_EXPERIMENT     0
+#endif
 #if BPPC_RAM_SIZE != 0x10000000u && BPPC_RAM_SIZE != 0x20000000u
+#if !(defined(BCM2712) && BPPC_RAM_EXPERIMENT) || BPPC_RAM_SIZE < 0x10000000u || BPPC_RAM_SIZE > 0x3c000000u || (BPPC_RAM_SIZE & 0x03ffffffu)
 #error BPPC_RAM_SIZE_must_be_256MB_or_512MB
+#endif
+#endif
+/* Experiment: the top BPPC_Z3_RAM bytes of that memory are not the board's but a Zorro III memory board of their own,
+   right behind it (a power of two from 64MB, at an address aligned to its size). */
+#ifndef BPPC_Z3_RAM
+#define BPPC_Z3_RAM             0
+#endif
+#if BPPC_Z3_RAM != 0
+#if !BPPC_RAM_EXPERIMENT || (BPPC_Z3_RAM & (BPPC_Z3_RAM - 1)) || BPPC_Z3_RAM < 0x04000000u || BPPC_Z3_RAM >= BPPC_RAM_SIZE || ((BPPC_RAM_SIZE - BPPC_Z3_RAM) & (BPPC_Z3_RAM - 1))
+#error BPPC_Z3_RAM_must_be_an_aligned_power_of_two_inside_the_experiment_memory
+#endif
 #endif
 
 /* Extra software-TLB sets; 5 preserves the original 32 congruence classes. */

@@ -10,6 +10,9 @@ inc="$root/firmware/include"
 ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined \
     -fno-sanitize-recover=all -I"$root/firmware/src/pistorm" "$here/bus_test.c" -o "$out/bus_test"
 "$out/bus_test"
+${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -DPPC_PAULA_PS16=1 \
+    -fno-sanitize-recover=all -I"$root/firmware/src/pistorm" "$here/bus_test.c" -o "$out/bus_test16"
+"$out/bus_test16"
 for test in model_test render drift box_test alias_render filter_probe; do
     ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined \
         -fno-sanitize-recover=all -DPAULA_HOST_TEST -I"$src" -I"$inc" \

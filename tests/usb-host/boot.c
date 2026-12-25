@@ -103,10 +103,11 @@ int main(void) {
     puts("PASS hub removal disables children before parent, all LUNs disappear without touching media");
     assert(!boot(host,0));model.dev[0].is_hub=1;model.dev[2].is_hub=1;
     model.dev[3].hub_reset_stuck=1;modelConnect(&model,0,1);modelConnect(&model,2,1);modelConnect(&model,3,1);
-    assert(!usbDiagPoll(&diag));assert(!host->failed && !host->device[2].slot && host->device[2].device_class==9);
+    assert(!usbDiagPoll(&diag));assert(!host->failed && host->device[2].slot && host->device[2].hub_ports==4 && host->device[2].device_class==9);
+    assert(host->device[2].route==1 && host->port_state[2].state==USB_ENUM_READY);
     assert(!host->device[3].slot && !host->device[3].configured && diag.reason==504);
     assert(!usbHostStop(host));modelDestroy(&model);
-    puts("PASS nested hub rejected with identity preserved; stuck child reset times out without stopping other ports");
+    puts("PASS hub behind the hub is configured (empty); stuck child reset times out without stopping other ports");
     for(unsigned fault=1;fault<=3;fault++) {
         assert(boot(host,fault));assert(diag.phase==3);
         assert(pci.now<1200000 && model.now<1200000);

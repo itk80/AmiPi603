@@ -1,5 +1,21 @@
 # Release notes
 
+## 0.4.0 — USB keyboard, mouse and hubs; Compute Module 5 and eMMC (preview)
+
+- **New: USB keyboard and mouse.** A USB keyboard and a USB mouse on the Pi work as the Amiga's own keyboard and mouse: no driver in AmigaOS, from the first screen on, and the Amiga's keyboard and mouse keep working beside them. Three mouse buttons, Caps Lock, key repeat and Ctrl-Amiga-Amiga as usual.
+- **New: USB hubs.** Several devices on one port, also a hub behind a hub. Devices can be plugged in and pulled out while AmigaOS runs.
+- **USB storage read and write on the Raspberry Pi 5.** It was read only before.
+- **New: the USB socket of Compute Module carriers.** A PiStorm32-lite board made for the Compute Module 4 has one USB socket wired to the module itself; it now works with a Compute Module 4 and a Compute Module 5, with the same hubs, keyboards, mice and storage.
+- **New: Compute Module 5.** It starts with the Pi 5 kernel on a carrier made for the Compute Module 4: wired network, the USB socket of the carrier (USB 2.0), and AmigaOS from the module's eMMC.
+- **New: AmigaOS from the eMMC of a Compute Module.** A module with eMMC has no SD slot; the firmware now uses the eMMC as the card. Write the card image to the eMMC with `rpiboot`: put the module on a board with a boot jumper, connect it by USB, run `rpiboot`, and write the image to the disk that appears ([steps](https://github.com/itk80/AmiPi603/blob/main/docs/INSTALL.md#compute-module-with-emmc)).
+- **Paula sound on HDMI with a PiStorm16** and a Pi 4 or Compute Module 4 (tried by a user on an Amiga 600). Before, the copy of Paula on HDMI was silent there.
+- **PiMon 1.1** shows the network address and whether it is Wi-Fi or the cable.
+- **AmiPi603Update 1.3.** When a file written to the card does not read back as written, it now says what differs (bytes written and read), that the boot partition is probably full or that the card may be failing, and that the installed file was left as it was.
+- **Card Maker writes an image file only.** Writing straight to a card was removed: write the image with Raspberry Pi Imager or balenaEtcher.
+- **Updating.** Firmware, drivers and programs changed. From 0.2.6 or later: AmiPi603Update, *Update firmware* and *Update drivers*, then a restart.
+- **Limits:** keyboards and mice in boot protocol only (most plain ones; no wheel, no extra keys); a USB 3 hub is used as a USB 2.0 hub, so storage behind it runs at USB 2.0 speed; on a Compute Module while a file is copied to USB storage the mouse may move less smoothly; Wi-Fi on a Compute Module 5 was not tried (the module used has no radio).
+- **Tested** on an Amiga 1200 (PAL build), with kernels of the same source built for the tests: a hub with a mouse, a keyboard and a FAT32 stick on a Compute Module 5, a Compute Module 4, a Raspberry Pi 4 and a Raspberry Pi 5; a 4 MiB file written to the stick and read back identical on both Compute Modules; devices swapped while AmigaOS ran on both Compute Modules; HDMI sound on a PiStorm32 with the PiStorm16 change in the kernel. The Pi 5 kernel of this release started a Compute Module 5 from its eMMC over the network. Card Maker 0.4.0 on macOS built a card image.
+
 ## 0.3.1 — Wi-Fi on the Raspberry Pi 5, PiWiFi and programs that update on their own (preview)
 
 - **Install-Amelinium.** A script (in Utilities, with an icon on the desktop of new cards) that downloads the Amelinium web browser from Aminet with the system's Python and unpacks its AmigaOS 4 programs into `SYS:Amelinium` (`TO=` for another drawer). The browser itself is not part of AmiPi603. AmiPi603Update lists and updates the script like the programs.

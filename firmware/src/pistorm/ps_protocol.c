@@ -18,12 +18,17 @@
 #include "cache.h"
 #include "intc.h"
 #include "ppc_diagnostics.h"
+#include "../usb/amiga_input.h"
+/* USB keyboard and mouse shown as the Amiga's own (src/usb/amiga_input.h). Reads are altered only after a
+   USB device has spoken; writes are followed from power on for the interrupt masks. */
+struct AmigaInput amiga_input;
+#define INPUT_READ(a, size, v) amigaInputBusRead((a), (size) == SIZE_BYTE ? 1 : (size) == SIZE_WORD ? 2 : 4, (v))
 #if PPC_BOARD && PPC_PAULA_HDMI
 #include "../raspi/paula_hdmi.h"
 #include "../raspi/audio_perf.h"
-#define PAULA_WRITE(a, v, n) paulaHdmiObserve((a), (v), (n))
+#define PAULA_WRITE(a, v, n) do { paulaHdmiObserve((a), (v), (n)); amigaInputWrite(&amiga_input, (a), (n), (v)); } while (0)
 #else
-#define PAULA_WRITE(a, v, n) do { } while (0)
+#define PAULA_WRITE(a, v, n) amigaInputWrite(&amiga_input, (a), (n), (v))
 #endif
 
 extern struct M68KState *__m68k_state;
@@ -1177,7 +1182,7 @@ static int ps32_do_read_access_2s(unsigned int address, unsigned int size)
     slot_active[next_slot] = 0;
     next_slot = (next_slot + 1) & 1;
 
-    return data;
+    return (int)INPUT_READ(address, size, data);
 }
 
 static inline uint64_t ps32_do_read_access_64_2s(unsigned int address)
@@ -1481,7 +1486,7 @@ static inline int ps32_do_read_access(unsigned int address, unsigned int size)
 
     write_pending = 0;
 
-    return data;
+    return (int)INPUT_READ(address, size, data);
 }
 
 static inline uint64_t ps32_do_read_access_64(unsigned int address)
@@ -1705,7 +1710,7 @@ static inline int ps16_read_access(unsigned int address, unsigned int size)
 
     write_pending = 0;
 
-    return data;
+    return (int)INPUT_READ(address, size, data);
 }
 
 static inline void ps16_write_access(unsigned int address, unsigned int data, unsigned int size)
@@ -1724,6 +1729,9 @@ static inline void ps16_write_access(unsigned int address, unsigned int data, un
     }
 
     write_ps_reg_ps16(REG_ADDR_HI, TXN_WRITE | (g_fc << TXN_FC_SHIFT) | (size << TXN_SIZE_SHIFT) | ((address >> 16) & 0xff));
+#if PPC_PAULA_PS16
+    PAULA_WRITE(address, size == SIZE_BYTE ? (data & 0xff) : (size == SIZE_WORD ? (data & 0xffff) : data), size + 1);
+#endif
 
     set_input();
 
@@ -2200,7 +2208,7 @@ void ps_setup_protocol()
             break;
     }
 #if PPC_BOARD && PPC_PAULA_HDMI && !PISTORM_BRIDGE
-    __atomic_store_n(&paula_protocol_ready,pistorm_model==PISTORM_MODEL_32,__ATOMIC_RELEASE);
+    __atomic_store_n(&paula_protocol_ready,pistorm_model==PISTORM_MODEL_32 || (PPC_PAULA_PS16 && pistorm_model==PISTORM_MODEL_16),__ATOMIC_RELEASE);
 #endif
 
 }
@@ -2265,6 +2273,7 @@ void pi_reset()
 
 void ps_pulse_reset()
 {
+    amigaInputReset(&amiga_input);
 #if PPC_BOARD && PPC_PAULA_HDMI && !PISTORM_BRIDGE
     paulaBusResetBegin();
 #endif
@@ -2623,13 +2632,20 @@ void ps_housekeeper()
             // Update IPL if and only if two subsequent IPL reads are the same.
             if ((pin & 7) == (pin_prev & 7))
             {
+                unsigned level = ~pin & 7;
+                /* A key from a USB keyboard waits in the serial port: level 2, as CIA-A would ask for */
+                if (__atomic_load_n(&amiga_input.used, __ATOMIC_RELAXED)) {
+                    uint64_t ticks;
+                    asm volatile("mrs %0, CNTPCT_EL0" : "=r"(ticks));
+                    if (amigaInputStep(&amiga_input, ticks * 1000000ULL / freq) && level < 2) { level = 2; }
+                }
 #if PPC_BOARD
                 /* With the Blizzard PPC model the board decides which processor gets the interrupt */
                 if (globals.blizzard_ppc)
-                    BPPCSetIPL(~pin & 7);
+                    BPPCSetIPL(level);
                 else
 #endif
-                __m68k_state->INTF.IPL = ~pin & 7;
+                __m68k_state->INTF.IPL = level;
 
                 asm volatile("" ::: "memory");
 

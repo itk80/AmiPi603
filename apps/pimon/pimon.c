@@ -253,6 +253,30 @@ static void task_line(char out[96], const struct TaskRow *t, uint32_t total)
     } else p = text(p, "-");
 }
 
+/* The network line. ip: the address of AmigaOS, 0 if it has none. link: 1 the frames go by radio, 0 by cable,
+   -1 neither. name: the wireless network ("" if not known) */
+static void network(char out[WIDTH], uint32_t ip, int link, const char *name)
+{
+    char *p = out;
+    if (ip) {
+        for (int k = 24; k >= 0; k -= 8) { p = number(p, (ip >> k) & 255, 1); if (k) *p++ = '.'; }
+        if (link >= 0) p = text(p, ", ");
+    }
+    if (link == 1) {
+        p = text(p, "Wi-Fi");
+        if (name[0]) { p = text(p, " \""); for (int i = 0; name[i] && i < 32; i++) *p++ = name[i]; p = text(p, "\""); }
+    } else if (link == 0) p = text(p, "Ethernet");
+    if (!ip) text(p, link < 0 ? "not connected" : ", no IP address");
+}
+
+/* Which link carries the frames. status: the flags of the network driver (bit 0 the radio has a link, bit 11
+   the frames use the cable), have: the driver gave them; without them the cable bit of the monitor port decides */
+static int link_of(int have, uint32_t status, uint32_t cable)
+{
+    if (have) return status & 2048 ? 0 : status & 1 ? 1 : -1;
+    return cable & 1 ? 0 : -1;
+}
+
 #ifdef PIMON_TEST
 #include <assert.h>
 #include <stdio.h>
@@ -296,6 +320,13 @@ int main(void)
         }
         assert(level(64999) == 0 && level(65000) == 1 && level(79999) == 1 && level(80000) == 2);
         assert(scale(20000, 100) == 0 && scale(30000, 100) == 0 && scale(60000, 100) == 50 && scale(95000, 100) == 100);
+        network(t, 0xc633647f, link_of(1, 1, 0), "Dom"); assert(!strcmp(t, "198.51.100.127, Wi-Fi \"Dom\""));
+        network(t, 0xc6336405, link_of(1, 2048 | 1024 | 1, 3), "Dom"); assert(!strcmp(t, "198.51.100.5, Ethernet"));
+        network(t, 0xc6336405, link_of(0, 0, 3), ""); assert(!strcmp(t, "198.51.100.5, Ethernet"));      /* driver without status */
+        network(t, 0, link_of(1, 1, 0), ""); assert(!strcmp(t, "Wi-Fi, no IP address"));
+        network(t, 0, link_of(0, 0, 0), ""); assert(!strcmp(t, "not connected"));
+        network(t, 0xc6336401, link_of(1, 0, 0), ""); assert(!strcmp(t, "198.51.100.1"));
+        network(t, 0, 1, "12345678901234567890123456789012"); assert(strlen(t) < WIDTH);
         for (uint32_t n = 0; n < HISTORY + 3; n++) remember(n);
         assert(history_n == HISTORY && history[0] == 3 && history[HISTORY - 1] == HISTORY + 2);
         reg[1] = 1; reg[2] = 45240; reg[3] = 0; reg[7] = 0xb03141; reg[10] = 0;
@@ -346,14 +377,53 @@ int main(void)
 #include <graphics/gfxbase.h>
 #include <exec/exectags.h>
 #include <dos/dostags.h>
+#include <devices/sana2.h>
+#include <interfaces/bsdsocket.h>
 
 static volatile uint32_t *const port = (volatile uint32_t *)0x00f70400;
 
 /* The compiler copies and clears structures with these; there is no C library here */
-void *memcpy(void *d, const void *s, unsigned long n) { uint8_t *x = d; const uint8_t *y = s; while (n--) *x++ = *y++; return d; }
-void *memset(void *d, int c, unsigned long n) { uint8_t *x = d; while (n--) *x++ = (uint8_t)c; return d; }
+void *memcpy(void *d, const void *s, __SIZE_TYPE__ n) { uint8_t *x = d; const uint8_t *y = s; while (n--) *x++ = *y++; return d; }
+void *memset(void *d, int c, __SIZE_TYPE__ n) { uint8_t *x = d; while (n--) *x++ = (uint8_t)c; return d; }
 
 /* Take the registers and ask for the next sample; the rate of the bus from the previous call */
+/* The address and the link, asked from the TCP/IP stack and from the network driver; into line 6 */
+static char net_label[20];
+static void take_network(struct ExecIFace *e, struct Line line[LINES], const uint32_t reg[32])
+{
+    static uint8_t status[56 + 24 * 48];            /* WIFI_STATUS_SIZE of the driver */
+    struct Library *base = e->OpenLibrary(e, "bsdsocket.library", 4);
+    struct SocketIFace *so = base ? (struct SocketIFace *)e->GetInterface(e, base, "main", 1, 0) : 0;
+    struct MsgPort *mp = e->AllocSysObject(e, ASOT_PORT, 0);
+    struct TagItem tags[] = { { ASOIOR_Size, sizeof(struct IOSana2Req) }, { ASOIOR_ReplyPort, (uint32)mp }, { TAG_END, 0 } };
+    struct IOSana2Req *net = mp ? e->AllocSysObject(e, ASOT_IOREQUEST, tags) : 0;
+    uint32_t ip = so ? (uint32_t)so->gethostid(so) : 0, flags = 0;
+    char name[33] = "";
+    int have = 0, link;
+
+    if (net && !e->OpenDevice(e, "amigappc-net.device", 0, &net->ios2_Req, 0)) {
+        net->ios2_Req.io_Command = 0x8000;          /* WIFI_GET_STATUS; a driver without the radio refuses it */
+        net->ios2_Data = status;
+        net->ios2_DataLength = sizeof(status);
+        if (!e->DoIO(e, &net->ios2_Req) && status[3] == 1 && !status[0] && !status[1] && !status[2]) {
+            const uint32_t n = status[15] > 32 ? 32 : status[15];
+            have = 1;
+            flags = ((uint32_t)status[4] << 24) | (status[5] << 16) | (status[6] << 8) | status[7];
+            for (uint32_t i = 0; i < n; i++) name[i] = status[16 + i] >= 32 && status[16 + i] != 127 ? status[16 + i] : '?';
+            name[n] = 0;
+        }
+        e->CloseDevice(e, &net->ios2_Req);
+    }
+    link = link_of(have, flags, reg[9]);
+    line[6].label = "Network";
+    network(line[6].value, ip, link, name);
+    text(net_label, link == 1 ? "Network (Wi-Fi)" : link == 0 ? "Network (Ethernet)" : "Network");
+    if (net) e->FreeSysObject(e, ASOT_IOREQUEST, net);
+    if (mp) e->FreeSysObject(e, ASOT_PORT, mp);
+    if (so) e->DropInterface(e, (struct Interface *)so);
+    if (base) e->CloseLibrary(e, base);
+}
+
 static void sample(uint32_t reg[32], uint32_t *rate)
 {
     static uint32_t bus, at;
@@ -939,13 +1009,14 @@ static void draw_pi(const uint32_t reg[32], const struct Line line[LINES], uint3
         {
             /* the strip at the bottom */
             const int cw = content_w / 5;
-            const char *labels[5] = { "Board", "Running for", "Wired network", "Amiga bus", "Firmware" };
+            const char *labels[5] = { "Board", "Running for", net_label, "Amiga bus", "Firmware" };
             char vals[5][WIDTH];
             text(vals[0], model(reg[7]));
             p = vals[1];
             if (reg[8] >= 86400) { p = number(p, reg[8] / 86400, 1); p = text(p, " d "); }
             p = number(p, reg[8] % 86400 / 3600, 1); p = text(p, " h "); p = number(p, reg[8] % 3600 / 60, 2); text(p, " min");
-            text(vals[2], !(reg[9] & 1) ? "no link" : reg[9] & 2 ? "link, AmigaOS" : "link");
+            { int n = 0; while (line[6].value[n] && line[6].value[n] != ',') n++;     /* the address; the link is in the label */
+              text(vals[2], line[6].value); if (line[6].value[0] >= '0' && line[6].value[0] <= '9') vals[2][n] = 0; }
             p = number(vals[3], rate, 1); text(p, " /s");
             if (port[0x84 / 4]) { p = text(vals[4], "AmiPi603 "); text(p, si.rel); } else text(vals[4], line[9].value);
             box(content_x, y, content_w, 1, C_LINE);
@@ -1285,6 +1356,7 @@ static int monitor(struct ExecIFace *e, struct DOSIFace *d, struct IntuitionIFac
     d->Delay(d, 35);
     sample(reg, &rate);
     format(line, reg, rate, 1);
+    take_network(e, line, reg);
     if (reg[1]) remember(reg[2]);
     take_tasks();
     take_system(reg, line);
@@ -1318,6 +1390,7 @@ static int monitor(struct ExecIFace *e, struct DOSIFace *d, struct IntuitionIFac
                     tick = 0;
                     sample(reg, &rate);
                     format(line, reg, rate, 1);
+                    take_network(e, line, reg);
                     if (reg[1]) remember(reg[2]);
                     take_tasks();
                     if (page == 2) take_system(reg, line);
@@ -1455,6 +1528,7 @@ static int write_report(struct DOSIFace *d, const char *name)
     d->Delay(d, 60);
     sample(reg, &rate);
     format(line, reg, rate, 0);
+    take_network(IE, line, reg);
     d->FPuts(d, file, "AmiPi603 report. It holds the firmware log; read it before you post it.\n\n");
     for (int i = 0; i < LINES; i++) {
         char pad[16] = "               ";
@@ -1491,7 +1565,7 @@ static int write_report(struct DOSIFace *d, const char *name)
     return 0;
 }
 
-static const char version[] __attribute__((used)) = "$VER: PiMon 1.0 (22.12.2026)";
+static const char version[] __attribute__((used)) = "$VER: PiMon 1.1 (24.12.2026)";
 
 int _start(char *args, int arg_length, struct ExecBase *sys)
 {
@@ -1502,6 +1576,7 @@ int _start(char *args, int arg_length, struct ExecBase *sys)
         e->WaitPort(e, &me->pr_MsgPort);
         wb = e->GetMsg(e, &me->pr_MsgPort);
     }
+    IE = e;
     struct Library *dos = e->OpenLibrary(e, "dos.library", 50);
     struct DOSIFace *d = dos ? (struct DOSIFace *)e->GetInterface(e, dos, "main", 1, 0) : 0;
     int rc = 20;
@@ -1531,6 +1606,7 @@ int _start(char *args, int arg_length, struct ExecBase *sys)
             d->Delay(d, 60);                        /* the firmware samples at most twice a second */
             sample(reg, &rate);
             format(line, reg, rate, 0);
+            take_network(e, line, reg);
             for (int i = 0; i < LINES; i++) {
                 char pad[16] = "               ";
                 pad[15 - length(line[i].label)] = 0;

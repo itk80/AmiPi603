@@ -2,6 +2,16 @@
 
 The most important changes of each release. The full notes, with what was tested and what is known, are in [docs/RELEASE.md](docs/RELEASE.md).
 
+## 0.4.0
+- USB keyboards and mice (boot protocol) as the Amiga's own keyboard and mouse, on every supported Pi.
+- USB hubs, nested too; devices can be plugged in and out while AmigaOS runs.
+- USB storage read and write on the Raspberry Pi 5.
+- USB socket of Compute Module carriers (Compute Module 4 and 5).
+- Compute Module 5: wired network, AmigaOS from the eMMC.
+- Paula copy on HDMI with a PiStorm16.
+- PiMon 1.1: network address, Wi-Fi or cable. AmiPi603Update 1.3: clear message when a written file does not read back.
+- Card Maker saves an image file only.
+
 ## 0.3.1
 - Wi-Fi on the Raspberry Pi 5 beside the cable; PiWiFi: networks, join, forget, DHCP or fixed TCP/IP values.
 - Programs have their own versions; AmiPi603Update 1.2 shows installed and released versions and updates the ticked ones; the list of programs comes from the release (`AmiPi603.req`).

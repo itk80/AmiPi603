@@ -12,7 +12,11 @@ static uint32_t watch_sequence, watch_polls;
 #define WATCH_BYTES (14 + 20 + 8 + 16 * 4 + CON_BYTES)
 _Static_assert(WATCH_BYTES<=MAX_FRAME, "console frame bounds");
 _Static_assert((PI5_CONSOLE_MAC>>48)==0 && !(PI5_CONSOLE_MAC & (1ULL<<40)), "unicast peer");
+#ifdef PI5_WATCH_PORT
+#define WATCH_PORT PI5_WATCH_PORT
+#else
 #define WATCH_PORT 46802u
+#endif
 #define WATCH_MAGIC 0x504d5531u /* PMU1 */
 #else
 #define WATCH_PORT 46801u
@@ -46,9 +50,19 @@ static void watchWord(uint8_t *p, uint32_t v)
  * The lock serializes TX descriptors only. No change to RX or PHY ownership. */
 void pi5_watch_send(const uint32_t fields[11])
 {
+#if PI5_WATCH_EARLY
+    /* Diagnostic: from power-on, before the guest owns the port (stage 5), with an address of its own
+       (host PI5_WATCH_EARLY of the same network) until the guest's is seen. Nobody else polls the link then. */
+    if (sample(stage)==5) poll_link();
+    if (sample(stage)<5 || !sample(speed) || __atomic_test_and_set(&watch_busy,__ATOMIC_ACQUIRE)) return;
+    struct pool *p=pool_va;
+    unsigned src=sample(ipv4);
+    if (!src) src=(WATCH_IP&~255u)|PI5_WATCH_EARLY;
+#else
     if (sample(stage)!=6 || !sample(speed) || __atomic_test_and_set(&watch_busy,__ATOMIC_ACQUIRE)) return;
     struct pool *p=pool_va;
     unsigned src=sample(ipv4);
+#endif
     if (
 #if !PI5_CONSOLE_MAC
         bcm2712_cntpct()<watch_until &&

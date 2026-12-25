@@ -1,6 +1,7 @@
 # This Source Code Form is subject to the Mozilla Public License, v. 2.0.
 # https://mozilla.org/MPL/2.0/
-"""AmiPi603 Card Maker: choose the folder with your AmigaOS 4.1 ISO, Kickstart and updates, choose the SD card, done.
+"""AmiPi603 Card Maker: choose the folder with your AmigaOS 4.1 ISO, Kickstart and updates, save the card image, done.
+The image is written to the SD card with another program (Raspberry Pi Imager, balenaEtcher).
 
 The release files and the pinned Raspberry Pi and Wi-Fi firmware come with the program (data/), so no download
 is needed. The card itself is built by amipi603-mkcard.py, unchanged.
@@ -18,7 +19,6 @@ import webbrowser
 
 HERE = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
 sys.path.insert(0, str(HERE))
-import diskwrite                          # noqa: E402
 import find_inputs                        # noqa: E402
 # The engine's own modules, imported here so that a frozen build includes them.
 import firmware_fetch, iso9660, lha, os4_install, os4_updates, rdb_order, wifi_container  # noqa: E401,E402,F401
@@ -145,7 +145,7 @@ def main(start_folder=None):
     root.title(APP)
     root.resizable(False, False)
     events = queue.Queue()
-    state = {'found': None, 'disks': [], 'busy': False}
+    state = {'found': None, 'busy': False}
     ui = ui_style(root, ttk)
     root.configure(background=BG)
 
@@ -312,25 +312,9 @@ def main(start_folder=None):
         refresh_ready()
 
     # 3. Card
-    p3 = step(2, 3, 'SD card')
-    label(p3, 1, 'Write to')
-    p3.grid_slaves(row=1, column=1)[0].grid_configure(pady=(10, 4))
-    disk_box = ttk.Combobox(p3, state='readonly', width=10)
-    disk_box.grid(row=1, column=2, sticky='ew', pady=(10, 4))
-
-    def refresh_disks():
-        try:
-            state['disks'] = diskwrite.list_disks()
-        except (OSError, ValueError) as error:
-            state['disks'] = []
-            log('Could not list disks: %s' % error)
-        disk_box['values'] = [d.label() for d in state['disks']] + ['An image file (write it later with Raspberry Pi Imager)']
-        disk_box.current(0)
-        refresh_ready()
-
-    ttk.Button(p3, text='Refresh', command=refresh_disks).grid(row=1, column=3, sticky='e', pady=(10, 4))
-    ttk.Label(p3, text='The chosen card is erased. Only external and removable disks are listed.',
-              style='PanelMuted.TLabel').grid(row=2, column=2, columnspan=2, sticky='w')
+    p3 = step(2, 3, 'Card image')
+    ttk.Label(p3, text='The card is saved as an image file (.img). Write it to the SD card with Raspberry Pi Imager '
+              'or balenaEtcher.', style='PanelMuted.TLabel').grid(row=1, column=1, columnspan=3, sticky='w', pady=(10, 4))
 
     # Action, progress, details: the same outer edges as the steps
     act = ttk.Frame(root, padding=(EDGE, 4, EDGE, 0))
@@ -338,7 +322,7 @@ def main(start_folder=None):
     act.columnconfigure(0, weight=1)
     status = tk.StringVar(value='')
     ttk.Label(act, textvariable=status, style='Status.TLabel').grid(row=0, column=0, sticky='w')
-    go = ttk.Button(act, text='Create card', style='Accent.TButton')
+    go = ttk.Button(act, text='Create image', style='Accent.TButton')
     go.grid(row=0, column=1, sticky='e')
     bar = ttk.Progressbar(act, mode='determinate', style='Accent.Horizontal.TProgressbar')
     bar.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(12, 0))
@@ -391,7 +375,7 @@ def main(start_folder=None):
     def refresh_ready():
         go.configure(state='normal' if inputs() and not state['busy'] else 'disabled')
         # A step is filled once it and every step before it are complete
-        done = [bool(inputs()), network.get() == 'ethernet' or bool(ssid.get() and psk.get()), bool(disk_box.get())]
+        done = [bool(inputs()), network.get() == 'ethernet' or bool(ssid.get() and psk.get()), True]
         for number in (1, 2, 3):
             draw_node(number, all(done[:number]))
 
@@ -407,21 +391,11 @@ def main(start_folder=None):
                 messagebox.showerror(APP, str(error))
                 return
         work_mb = WORK_SIZES[work.current()][1]
-        index = disk_box.current()
-        disk = state['disks'][index] if index < len(state['disks']) else None
         need = (SYSTEM_MB + work_mb + 128) << 20
-        if disk is None:
-            target = filedialog.asksaveasfilename(title='Save the card image', defaultextension='.img',
-                                                  initialfile='AmiPi603-card.img')
-            if not target:
-                return
-        else:
-            if disk.size < need:
-                messagebox.showerror(APP, 'This card is too small: %.1f GB needed.' % (need / 1e9))
-                return
-            if not messagebox.askyesno(APP, 'Everything on\n\n%s\n\nwill be erased. Continue?' % disk.label(), icon='warning'):
-                return
-            target = None
+        target = filedialog.asksaveasfilename(title='Save the card image', defaultextension='.img',
+                                              initialfile='AmiPi603-card.img')
+        if not target:
+            return
         work_dir = tempfile.mkdtemp(prefix='amipi603-card-')
         # The engine holds the Amiga partition and the whole card image at once, plus the unpacked ISO.
         space = 2 * need + (2 << 30)
@@ -442,14 +416,8 @@ def main(start_folder=None):
         def job():
             try:
                 run_engine(argv, wifi, events)
-                if disk is None:
-                    shutil.move(image, target)
-                    events.put(('done', 'Image saved: %s\nWrite it to an SD card with Raspberry Pi Imager.' % target))
-                    return
-                events.put(('phase', 'Writing the card…'))
-                diskwrite.write_disk(image, disk, os.path.join(work_dir, 'status'),
-                                     lambda phase, done, total: events.put(('progress', phase, done, total)))
-                events.put(('done', 'The card is ready. Put it into the PiStorm and switch the Amiga on.'))
+                shutil.move(image, target)
+                events.put(('done', 'Image saved: %s\nWrite it to an SD card with Raspberry Pi Imager or balenaEtcher.' % target))
             except Exception as error:      # shown to the user; the temporary files are removed below
                 events.put(('error', str(error)))
             finally:
@@ -467,14 +435,6 @@ def main(start_folder=None):
             kind = event[0]
             if kind == 'log':
                 log(event[1])
-            elif kind == 'phase':
-                bar.stop()
-                bar.configure(mode='determinate', value=0)
-                status.set(event[1])
-            elif kind == 'progress':
-                _, phase, done, total = event
-                bar.configure(mode='determinate', value=100 * done / total)
-                status.set('%s %d%%' % ('Writing' if phase == 'write' else 'Checking', 100 * done // total))
             elif kind in ('done', 'error'):
                 bar.stop()
                 bar.configure(mode='determinate', value=100 if kind == 'done' else 0)
@@ -484,7 +444,6 @@ def main(start_folder=None):
                 (messagebox.showinfo if kind == 'done' else messagebox.showerror)(APP, event[1])
         root.after(100, pump)
 
-    refresh_disks()
     wifi_state()
     if start_folder:
         choose_folder(start_folder)   # a folder given on the command line or dropped on the program
@@ -493,9 +452,7 @@ def main(start_folder=None):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 5 and sys.argv[1] == '--write-helper':
-        diskwrite.helper_main(*sys.argv[2:5])
-    elif len(sys.argv) == 4 and sys.argv[1] == '--selftest':
+    if len(sys.argv) == 4 and sys.argv[1] == '--selftest':
         # Release check of a frozen build: the bundled engine, data and folder scan, without a window.
         found = find_inputs.scan(sys.argv[2])
         events = queue.Queue()

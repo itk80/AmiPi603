@@ -34,6 +34,10 @@
 #include "bcm2712_rp1.h"
 #include "fan_rp1.h"
 #include "support.h"
+#include "../usb/amiga_input.h"
+/* USB keyboard and mouse shown as the Amiga's own (src/usb/amiga_input.h). Reads are altered only after a
+   USB device has spoken; writes are followed from power on for the interrupt masks. */
+struct AmigaInput amiga_input;
 #if PPC_BOARD
 #include "ppc_bus_guard.h"
 #include "ppc_diagnostics.h"
@@ -569,6 +573,7 @@ static inline void split_hw_write(uint32_t addr24, uint32_t data, uint32_t size)
 #if PI5_PAULA
     pi5PaulaObserve(addr24,data,size+1u);
 #endif
+    amigaInputWrite(&amiga_input, addr24, size + 1u, data);
 
     /* For CIA ($BFxxxx), Custom ($DFxxxx), and AutoConfig ($E8xxxx) writes, serialize completion */
     if (SLOW_IO(addr24)) {
@@ -810,7 +815,7 @@ unsigned int bcm2712_read_8_int(unsigned int address) {
         g_last_rd_addr = address;
         return g_rbuf.u8[address - g_rbuf_base];
     }
-    return split_hw_read8(address);
+    return amigaInputBusRead(address, 1, split_hw_read8(address));
 }
 
 unsigned int bcm2712_read_16_int(unsigned int address) {
@@ -831,7 +836,7 @@ unsigned int bcm2712_read_16_int(unsigned int address) {
             }
         }
     }
-    return split_hw_read16(address);
+    return amigaInputBusRead(address, 2, split_hw_read16(address));
 }
 
 unsigned int bcm2712_read_32_int(unsigned int address) {
@@ -855,7 +860,7 @@ unsigned int bcm2712_read_32_int(unsigned int address) {
             }
         }
     }
-    return split_hw_read32(address);
+    return amigaInputBusRead(address, 4, split_hw_read32(address));
 }
 
 uint64_t bcm2712_read_64_int(unsigned int address) {
@@ -1193,6 +1198,7 @@ void ps_pulse_reset(void) {
 #if PI5_PAULA
     pi5PaulaReset();
 #endif
+    amigaInputReset(&amiga_input);
     PI5_GUARD();
     g_ignore_kbreset = 1;
     if (g_posted_cmds > 0u) {
@@ -1485,6 +1491,11 @@ void ps_housekeeper(void) {
             uint32_t rio = rd32le(RIO_SYNC_IN_VA);
             wr32le(BCM2712_DMA_MIRROR_VA, rio);
             uint32_t pin = rio & 7u;
+            /* A key from a USB keyboard waits in the serial port: level 2, as CIA-A would ask for */
+            if (__atomic_load_n(&amiga_input.used, __ATOMIC_RELAXED) &&
+                amigaInputStep(&amiga_input, bcm2712_cntpct() * 1000000ULL / freq) && pin < 2u) {
+                pin = 2u;
+            }
             if (pin == pin_prev) {
 #if PPC_BOARD
                 if (globals.blizzard_ppc)
@@ -1506,6 +1517,7 @@ void ps_housekeeper(void) {
 #if PI5_PAULA
                     pi5PaulaReset();
 #endif
+                    amigaInputReset(&amiga_input);
                     bppc_amiga_reset = 1;
                     __m68k_state->INTF.RESET = 1;
                     __asm__ volatile("dsb sy\n\tsev" ::: "memory");

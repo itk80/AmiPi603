@@ -38,7 +38,7 @@ link "$ROOT/tools/build/os4.ld" "$OUT/w3dtest.o" '' "$OUT/w3dtest"
 compile -c "$ROOT/drivers/rtg/softcomp.c" -o "$OUT/softcomp.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/softcomp.o" '' "$OUT/SoftComposite"
 # PiMon: the monitor of the Pi, the AmigaOS tasks and the system
-compile -c "$ROOT/apps/pimon/pimon.c" -o "$OUT/pimon.o"
+compile -isystem "$SDK/base/Include/netinclude" -c "$ROOT/apps/pimon/pimon.c" -o "$OUT/pimon.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/pimon.o" '' "$OUT/PiMon"
 # AmiPi603Update: the release updater (bsdsocket and AmiSSL from the SDK)
 compile -isystem "$SDK/base/Include/netinclude" -c "$ROOT/apps/update/AmiPi603Update.c" -o "$OUT/update.o"

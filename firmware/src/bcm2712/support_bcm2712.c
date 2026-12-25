@@ -1398,6 +1398,11 @@ void platform_init(void) {
     g_serial_up = 1;
 
     uint32_t arm_hz = bcm2712_vpu_boost_arm_clock();
+#if PPC_BOARD && PI5_USB && PPC_USB_DWC2
+    /* The USB 2.0 controller (DWC2) of the SoC sits in a power domain the device tree leaves off: SET_POWER_STATE,
+       device 3 (USB HCD), on and wait. Here, before the other cores use the mailbox. */
+    kprintf("[PI5] USB 2.0 controller power: %u\n", mon_prop(0x00028001u, 3u, 3u, 1) & 1u);
+#endif
 #if PPC_BOARD && PI5_DIAG_HDMI
     if (globals.blizzard_ppc) pi5_screen_init();
 #endif

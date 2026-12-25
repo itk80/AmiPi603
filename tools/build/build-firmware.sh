@@ -25,6 +25,8 @@ FLAGS="$FLAGS -DPPC_NET_CORE1=1"
 FLAGS="$FLAGS -DPPC_NET_ALWAYS=1"
 # The card's FAT boot partition is unit 1 of amigappc-sd.device, for AmiPi603Update (AmigaOS).
 FLAGS="$FLAGS -DPPC_SD_BOOT=1"
+# Paula on HDMI also on a PiStorm16 (A600, A500); a PiStorm32 is served as before.
+FLAGS="$FLAGS -DPPC_PAULA_PS16=1"
 # RELEASE=0.2.6: the release number on the monitor port, so AmiPi603Update knows the installed firmware.
 if [ -n "${RELEASE:-}" ]; then
   FLAGS="$FLAGS -DAMIPI603_RELEASE=$(echo "$RELEASE" | awk -F. '{ printf "0x%02x%02x%02x", $1, $2, $3 }')"
@@ -65,8 +67,8 @@ if [ "${PI5:-ON}" = ON ]; then
   fi
   # The Pi 5's own radio beside the cable: one AmigaOS interface, the cable first (PiWiFi manages the networks)
   P5="$P5 -DPI5_WIFI=1"
-  # USB storage is read only on the Pi 5 so far
-  P5="$P5 -DPI5_USB=1 -DPI5_USB_PROBE=1 -DPPC_USB=1 -DPPC_USB_READ_ONLY=1"
+  # USB storage (read and write), hubs, keyboards and mice
+  P5="$P5 -DPI5_USB=1 -DPI5_USB_PROBE=1 -DPPC_USB=1"
   cmake -S "$ROOT/firmware" -B "$BUILD-pi5" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DTARGET=bcm2712 -DVARIANT=pistorm \
     -DCMAKE_TOOLCHAIN_FILE="$ROOT/firmware/toolchains/aarch64-linux-gnu.cmake" \

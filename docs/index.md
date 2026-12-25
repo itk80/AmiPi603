@@ -2,13 +2,13 @@
 
 # AmiPi603
 
-AmiPi603 runs AmigaOS 4.1 Final Edition on an Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4, Compute Module 4 or, from 0.3.0, Raspberry Pi 5. The Pi emulates a PowerPC 603e on a Blizzard PPC board; the Amiga's own chipset, Paula and drives stay in use. Graphics go out through the Pi's HDMI port (an RTG card with 2D acceleration and Warp3D on the Pi's GPU), and the SD card, USB storage and wired network of the Pi are available to AmigaOS (Wi-Fi is supported, but joining a network with the release firmware is not yet verified).
+AmiPi603 runs AmigaOS 4.1 Final Edition on an Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4, Compute Module 4, Raspberry Pi 5 (from 0.3.0) or Compute Module 5 (from 0.4.0). The Pi emulates a PowerPC 603e on a Blizzard PPC board; the Amiga's own chipset, Paula and drives stay in use. Graphics go out through the Pi's HDMI port (an RTG card with 2D acceleration and Warp3D on the Pi's GPU), and the SD card, USB storage and wired network of the Pi are available to AmigaOS (Wi-Fi is supported, but joining a network with the release firmware is not yet verified).
 
-**Latest release: [0.3.1](https://github.com/itk80/AmiPi603/releases/tag/v0.3.1)** — Wi-Fi on the Raspberry Pi 5, PiWiFi, and programs that AmiPi603Update updates one by one. [What's new](https://github.com/itk80/AmiPi603/blob/main/CHANGELOG.md) · [Full release notes](RELEASE.md)
+**Latest release: [0.4.0](https://github.com/itk80/AmiPi603/releases/tag/v0.4.0)** — USB keyboard, mouse and hubs, the Compute Module 5 and AmigaOS from its eMMC. [What's new](https://github.com/itk80/AmiPi603/blob/main/CHANGELOG.md) · [Full release notes](RELEASE.md)
 
 ## What you need
 
-- An Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4, Compute Module 4 or Raspberry Pi 5 (with its active cooler).
+- An Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4, Compute Module 4, Raspberry Pi 5 or Compute Module 5 (the Pi 5 and the Compute Module 5 need cooling).
 - Your own AmigaOS 4.1 Final Edition Classic installation media, and optionally the official Final Edition updates you own.
 - A 512 KiB Kickstart 3.x dump.
 - A microSD card for the Pi.
@@ -17,7 +17,7 @@ AmigaOS, the Kickstart and the Raspberry Pi firmware are not included: Card Make
 
 ## Getting started
 
-1. Download **AmiPi603 Card Maker**: [Windows](https://github.com/itk80/AmiPi603/releases/download/v0.3.1/AmiPi603-Card-Maker-0.3.1-windows.exe) or [macOS, Apple silicon](https://github.com/itk80/AmiPi603/releases/download/v0.3.1/AmiPi603-Card-Maker-0.3.1-macos.zip).
+1. Download **AmiPi603 Card Maker**: [Windows](https://github.com/itk80/AmiPi603/releases/download/v0.4.0/AmiPi603-Card-Maker-0.4.0-windows.exe) or [macOS, Apple silicon](https://github.com/itk80/AmiPi603/releases/download/v0.4.0/AmiPi603-Card-Maker-0.4.0-macos.zip).
 2. Put your AmigaOS 4.1 FE Classic ISO, your Kickstart 3.1 A1200 ROM file and any official updates in one folder.
 3. Start Card Maker, choose that folder, PAL or NTSC and the network, choose **An image file** under *Write to* and click **Create card**.
 4. Write the image to the SD card with Raspberry Pi Imager or balenaEtcher. This is recommended over writing the card directly from Card Maker.
@@ -33,7 +33,7 @@ Later releases install themselves from AmigaOS: start **AmiPi603Update** from it
 - Warp3D (MiniGL games such as GLQuake) on the Pi's GPU.
 - SDL2 programs in windows, through SoftComposite.
 - Paula sound copied to HDMI, the physical Paula stays active.
-- SD card, USB flash drives on the Pi's ports and the wired network.
+- SD card or eMMC, USB flash drives, keyboards, mice and hubs on the Pi's ports, and the wired network.
 - [PiMon](PIMON.md), a monitor of the Pi, the AmigaOS tasks and the system.
 
 Which games and programs were tested, and how they behave: [Compatibility](COMPATIBILITY.md).
@@ -46,9 +46,9 @@ Which games and programs were tested, and how they behave: [Compatibility](COMPA
 
 **Raspberry Pi 4 or Compute Module 4?** Both use the same firmware. 0.3.0 was started on a Raspberry Pi 4 Model B; 0.2.6 and 0.2.7 were tested on a Compute Module 4.
 
-**Raspberry Pi 5?** From 0.3.0 the same card starts on a Pi 5 with its own kernel. Wired Ethernet and, from 0.3.1, Wi-Fi; USB storage read only (plug it in with the power off), and the Pi 5 needs its active cooler; see the [release notes](RELEASE.md).
+**Raspberry Pi 5?** From 0.3.0 the same card starts on a Pi 5 with its own kernel. Wired Ethernet and, from 0.3.1, Wi-Fi; USB storage read and write, USB keyboard, mouse and hubs; the Pi 5 needs its active cooler; see the [release notes](RELEASE.md).
 
-**Compute Module 5?** Not yet. Tests are planned.
+**Compute Module 5?** Yes, from 0.4.0, on a PiStorm32-lite board made for the Compute Module 4: wired network, the board's USB socket and AmigaOS from the module's eMMC. Write the card image to the eMMC with `rpiboot`; see [Installation](INSTALL.md#compute-module-with-emmc).
 
 **An SDL2 program shows a black window.** Since 0.2.7 SoftComposite draws SDL2 windows; it is started from `S:User-Startup`. If you installed an older release by hand, run `Update-AmiPi603` or AmiPi603Update. To switch SoftComposite off, create the file `S:SoftComposite.off`.
 

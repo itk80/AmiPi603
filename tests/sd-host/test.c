@@ -50,6 +50,7 @@ static int diagnostics, diagnostic_mismatch, selftest_pass, selftest_fail, resto
 static unsigned guest_trace_count, guest_trace_values[300];
 static int capture_guest_trace;
 static void check_diagnostic(const char *line);
+static void put32(uint8_t *p, uint32_t v);
 static char last_diagnostic[256], perf_lines[2][512];
 static int perf_line_count, hs_mode_lines, unsupported_lines, disabled_lines, fallback_lines;
 static uint32_t model_base_clock;
@@ -159,6 +160,8 @@ static uint8_t switch_selected, switch_status[64];
 static uint64_t confirmed_at, hs_enabled_at, hs_clock_at;
 static int hs_enables, hs_clocks, switch_fault_at, switch_fault_word, switch_fault_silent, short_fault;
 static int host_default_seen;
+static int model_mmc, mmc_width;                 /* eMMC of a Compute Module: no CMD8/ACMD41 answer, CMD1 */
+static uint8_t ext_csd[512];
 
 static void check_diagnostic(const char *line)
 {
@@ -217,7 +220,7 @@ static void card_command(uint32_t cmd)
         pre_erase_count = reg_arg;
     }
     if (index == 25) {
-        if ((cmd & 0x36) != 0x26 || (SD_PRE_ERASE
+        if ((cmd & 0x36) != 0x26 || (SD_PRE_ERASE && !model_mmc
             && (last_index != 23 || before_last_index != 55 || pre_erase_count != (reg_blk >> 16)))) {
             fprintf(stderr, "model: CMD25 without pre-erase or automatic CMD12\n"); abort();
         }
@@ -259,8 +262,34 @@ static void card_command(uint32_t cmd)
         return;
     }
     if (index == r1_index && r1_skip) r1_skip--;
+    if (model_mmc) {
+        if (index == 55 || index == 41 || index == 23 || (index == 6 && (cmd & 0x00200000))) {
+            fprintf(stderr, "model: SD-only CMD%d sent to eMMC\n", index); abort();
+        }
+        if (index == 8 && !(cmd & 0x00200000)) {         /* SEND_IF_COND: an eMMC stays silent */
+            reg_int |= INT_ERROR | (1u << 16);
+            return;
+        }
+        if (index == 8) {                                 /* SEND_EXT_CSD */
+            if (!mmc_width || !(reg_c0 & 2) || reg_blk != ((1u << 16) | 512)) abort();
+            check_speed();
+            short_data = 2; data_write = 0; data_bytes = 512;
+            data_word = 0; data_left = 1; data_lba = 0; reg_status |= 2;
+            reg_int |= INT_CMD_DONE | INT_READ_RDY;
+            return;
+        }
+        if (index == 6) { if (reg_arg != 0x03b70100) abort(); mmc_width = 1; }
+        if (index == 3 && reg_arg != 0x00010000) abort();
+    }
+    else if (index == 1) {                                /* an SD card does not answer SEND_OP_COND */
+        reg_int |= INT_ERROR | (1u << 16);
+        needs_log = 1;
+        return;
+    }
     switch (index) {
+        case 1: resp[0] = model_ocr; break;
         case 0:
+            mmc_width = 0;
             if (reg_c0 & 4) abort();
             card_status = 0; resp[0] = 0; card_high_speed = 0; card_multiblock = 0;
             confirmed_at = hs_enabled_at = hs_clock_at = 0;
@@ -292,7 +321,7 @@ static void card_command(uint32_t cmd)
         case 2: memcpy(resp, model_cid, sizeof(resp)); break;
         case 8: resp[0] = r7_echo; break;
         case 41: resp[0] = model_ocr; break;
-        case 3: resp[0] = 0x12340000 | r6_status; break;
+        case 3: resp[0] = model_mmc ? 0x500u : 0x12340000 | r6_status; break;
         case 9:
             resp[0] = 0xffffffff;              /* R2 must not be interpreted as R1 */
             resp[1] = csd_size << 8; resp[3] = csd_version << 22;
@@ -307,7 +336,7 @@ static void card_command(uint32_t cmd)
             card_status = resp[0] = 0x900u;
             break;
         case 13:
-            if (reg_arg != 0x12340000) abort();
+            if (reg_arg != (model_mmc ? 0x00010000u : 0x12340000u)) abort();
             status_polls++;
             if (never_ready || busy_polls > 0) {
                 if (busy_polls > 0) busy_polls--;
@@ -360,7 +389,7 @@ static uint32_t data_access(int write, uint32_t value)
     if (write && (data_lba < allowed_start || data_lba - allowed_start >= allowed_size)) {
         fprintf(stderr, "model: write outside the 0x76 slice\n"); abort();
     }
-    p = short_data ? &switch_status[data_word * 4] : &card[data_lba * 512 + data_word * 4];
+    p = short_data == 2 ? &ext_csd[data_word * 4] : short_data ? &switch_status[data_word * 4] : &card[data_lba * 512 + data_word * 4];
     if (write) { p[0] = value; p[1] = value >> 8; p[2] = value >> 16; p[3] = value >> 24; }
     else {
         value = p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -532,6 +561,7 @@ static void fresh(int with_partition)
     model_cid[0] = 0xffffffff; model_cid[1] = 0x12345678; model_cid[2] = 0x98765432; model_cid[3] = 0x102030;
     csd_version = 1; csd_size = CARD_SECTORS / 1024 - 1;
     r6_status = 0; r7_echo = 0x1aa; model_ocr = 0xc0ff8000;
+    model_mmc = mmc_width = 0; memset(ext_csd, 0, sizeof(ext_csd)); put32(ext_csd + 212, CARD_SECTORS);
     r1_index = silent_index = controller_index = busy_silent_index = -1;
     controller_error = 1u << 17; polled_status = 7u << 9;
     r1_skip = r1_times = 0; r1_error = 1u << 19; r1_arg = 0xffffffffu;
@@ -610,6 +640,31 @@ static void stays_latched(void)
 static void put32(uint8_t *p, uint32_t v)
 {
     p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
+}
+
+/* The eMMC of a Compute Module: same port, same sectors, another bring-up. */
+static void mmc_tests(void)
+{
+    fresh(1); model_mmc = 1; init();
+    CHECK("eMMC: drive found, no SD-only command", drive_size == PART_SIZE && mmc && cmd_count[1] >= 1
+          && !cmd_count[55] && !cmd_count[41] && cmd_count[8] == 2 && !diagnostics && line_resets == 1);
+    CHECK("eMMC: 25 MHz, four lines, host high speed off", clock_hz(reg_c1) == 25000000 && (reg_c0 & 6) == 2);
+    CHECK("eMMC: read", port(5, 8, GUEST_BASE, 0) == ST_OK && !memcmp(guest, &card[(PART_START + 5) * 512], 8 * 512));
+    memset(guest, 0x5a, 3 * 512);
+    CHECK("eMMC: write", port(9, 3, GUEST_BASE, 1) == ST_OK && !memcmp(&card[(PART_START + 9) * 512], guest, 3 * 512));
+    fresh(1); model_mmc = 1; put32(ext_csd + 212, 0); init();
+    CHECK("eMMC: no size in EXT_CSD refused", !drive_size && io_error == ST_CARD);
+    fresh(1); model_mmc = 1; model_ocr = 0x40ff8000; init();
+    CHECK("eMMC: OCR never ready bounded", !drive_size && io_error == ST_TIMEOUT && clock_us < 4200000);
+    fresh(1); model_mmc = 1; model_ocr = 0x80ff8000; csd_version = 0; init();
+    CHECK("eMMC: byte addressed, size from CSD", drive_size == PART_SIZE && !block_addressed && cmd_count[8] == 1
+          && port(5, 2, GUEST_BASE, 0) == ST_OK && !memcmp(guest, &card[(PART_START + 5) * 512], 2 * 512));
+    fresh(1); model_mmc = 1; init(); fail_at = data_commands + 1; fail_block = 2;
+    CHECK("eMMC: failed read recovers through the eMMC bring-up again", port(0, 8, GUEST_BASE, 0) == ST_OK && mmc
+          && !memcmp(guest, &card[PART_START * 512], 8 * 512) && !cmd_count[55]);
+    fresh(1); init();
+    CHECK("SD card after eMMC model: unchanged path", drive_size == PART_SIZE && !mmc && !cmd_count[1] && !line_resets);
+    puts("group M: eMMC bring-up (CMD1, EXT_CSD), SD path unchanged");
 }
 
 static void extra_tests(void)
@@ -2424,6 +2479,7 @@ int main(void)
         puts("group S: further type 0x76 partitions as slices (PPC_SD_SLICES)");
     }
 #endif
+    mmc_tests();
     extra_tests();
     stage3_tests();
     stage4_tests();

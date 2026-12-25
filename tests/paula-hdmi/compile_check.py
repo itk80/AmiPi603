@@ -92,7 +92,10 @@ rtg=(FORK/'src/boards/rtg.c').read_text()
 assert 'paulaHdmiGuestDisplay(fb && v.pitch >= row' in rtg
 assert rtg.index('init_display(sz, &base, &fb_pitch);')<rtg.index('paulaHdmiGuestDisplay(fb &&')
 assert rtg.count('paulaHdmiGuestDisplay(0);')==2
-assert s.count('PAULA_WRITE(address,') == 14
+assert s.count('PAULA_WRITE(address,') == 15
+# The fifteenth is the PiStorm16 write, only with PPC_PAULA_PS16, issued once after its REG_ADDR_HI.
+fn=s.split('void ps16_write_access(',1)[1].split('\n}',1)[0]
+assert fn.count('PAULA_WRITE(address,')==1 and fn.index('REG_ADDR_HI, TXN_WRITE')<fn.index('#if PPC_PAULA_PS16')<fn.index('PAULA_WRITE(')<fn.index('#endif')
 assert s.count('paulaHdmiService();') == 2
 assert s.count('paulaHdmiReset();') == 3
 assert 'if (write) { PAULA_WRITE(addr, value, (unsigned)size); }' in s

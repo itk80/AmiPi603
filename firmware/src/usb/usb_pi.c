@@ -6,6 +6,7 @@
 #include "usb_mailbox.h"
 #include "usb_worker.h"
 #include "usb_port.h"
+#include "usb_input.h"
 extern void* PPCMMUHostAddress(uint32_t,int);
 static struct UsbPort guest_port;
 #ifndef USB_WAIT_US
@@ -162,6 +163,31 @@ void USBArm(void) {
 #endif
     usbDiagSnapshot(&diag);__atomic_store_n(&ready,1,__ATOMIC_RELEASE);
 }
+#if PPC_USB_DWC2
+#include "usb_dwc2.h"
+#define USB_OTG_VA (USB_ROOT_VA+0x20000)
+static uint32_t otgRead(void* c,uint32_t r) { service(c);return readAt(USB_OTG_VA+r); }
+static void otgWrite(void* c,uint32_t r,uint32_t v) { service(c);writeAt(USB_OTG_VA+r,v); }
+static uint64_t otgDma(void* c,const void* ptr,size_t n) {
+    (void)c;uintptr_t v=(uintptr_t)ptr;uint64_t first=USB_LINEAR+USB_ARENA_PA;
+    if(v<first || v-first>=USB_ARENA_BYTES || !n || n>USB_ARENA_BYTES-(v-first))return 0;
+    return UINT64_C(0xc0000000)+USB_ARENA_PA+(v-first); /* dma-ranges of /soc on BCM2711 */
+}
+/* Compute Module 4: no VL805 behind PCIe. The USB socket of the carrier is the DWC2 of the SoC (0xfe980000),
+ * in a power domain the firmware leaves off (SET_POWER_STATE, device 3, on and wait).
+ * Limit: only when the device tree has the PCIe node (the arena checks hang on it) and its link stays down. */
+static int otgStart(void) {
+    uint32_t mbox_property(uint32_t,uint32_t,uint32_t);
+    if(!diag.host || map(0xfe980000,USB_OTG_VA,4096))return USB_RANGE;
+    unsigned power=mbox_property(0x00028001,3,3)&1;
+    struct UsbPlatform io={0,otgRead,otgWrite,otgDma,publish,acquire,micros,service,0x1000};
+    int r=usbDwc2Init(diag.host,&io);
+    kprintf("[USB] no xHCI behind PCIe: DWC2 power=%u start=%d id=%08x\n",power,r,readAt(USB_OTG_VA+0x40));
+    if(r)return r;
+    usbStorageInit(&diag.storage,diag.host);diag.host_initialized=1;diag.phase=2;diag.reason=0;
+    return USB_OK;
+}
+#endif
 void USBUnavailable(void) { __atomic_store_n(&available,2,__ATOMIC_RELEASE); }
 unsigned USBState(unsigned page,uint32_t* words) {
     unsigned a=__atomic_load_n(&available,__ATOMIC_ACQUIRE);
@@ -179,6 +205,9 @@ void USBWorker(void) {
         uint8_t* b=(uint8_t*)FBReq+512;usbZero(b,64);
         struct UsbPlatform platform={0,hostRead,hostWrite,dma,publish,acquire,micros,service,65536};
         (void)usbBootStart(&diag,&io,&dt.inbound,&dt.outbound,b,mmu_virt2phys((uintptr_t)b),&platform);
+#if PPC_USB_DWC2
+        if(diag.phase==3 && diag.reason/100==3)(void)otgStart();
+#endif
         if(diag.phase==3 && diag.reason/100==4) {
             /* xHCI start refused the controller: show what its capability registers say. */
             uint32_t cap=readAt(USB_XHCI_VA),op=cap&255;
@@ -204,6 +233,7 @@ void USBWorker(void) {
         rc_core1_stage=2;
 #endif
         service(0);uint64_t now=micros(0);
+        { static uint64_t input; if(diag.phase==2 && now>=input) { input=now+1000;usbInputPoll(diag.host,0);usbInputFlow(now); } }
 #if PPC_NET_CORE1
         rc_core1_stage=3;
 #endif
