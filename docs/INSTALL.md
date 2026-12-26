@@ -147,7 +147,7 @@ in the release on GitHub. Programs that are newer on GitHub are ticked; change t
 |---|---|
 | Update firmware | Writes `AmiPi603.img`, `overlays/emu68.dtbo` and the minirom part of `rom-bppc.bin` to the card's boot partition. Your Kickstart, the Wi-Fi files and `config.txt` stay. The previous files are kept as `*.prev`. |
 | Update drivers | Runs the release's `Update-AmiPi603 PART=DRIVERS`: the drivers in `Kickstart/`, `Libs/` and `Devs/`. The first run keeps the old ones in `SYS:AmiPi603-backup/`. |
-| Update ticked | Installs the ticked programs (AmiPi603Update, PiMon, PiWiFi, `wifistatus`, `Install-Amelinium`) and no others. No restart is needed. |
+| Update ticked | Installs the ticked programs (AmiPi603Update, PiMon, PiWiFi, `wifistatus`, `Install-Amelinium`, PiBench, GuestBench) and no others. No restart is needed. |
 | Update all | All programs and the drivers, then the firmware. |
 
 After a firmware or driver update switch the Amiga off and on.

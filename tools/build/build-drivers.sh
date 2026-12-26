@@ -46,13 +46,20 @@ link "$ROOT/tools/build/os4.ld" "$OUT/update.o" '' "$OUT/AmiPi603Update"
 # PiWiFi: the Wi-Fi networks and the TCP/IP values of the cable and of Wi-Fi (bsdsocket from the SDK)
 compile -isystem "$SDK/base/Include/netinclude" -c "$ROOT/apps/piwifi/piwifi.c" -o "$OUT/piwifi.o"
 link "$ROOT/tools/build/os4.ld" "$OUT/piwifi.o" '' "$OUT/PiWiFi"
+# PiBench (Workbench) and GuestBench (Shell): memory, MMU, task switch, integer, floating point and 68k call timings
+compile -DAMB_OS4 -c "$ROOT/apps/pibench/guest/amigaos4/gui.c" -o "$OUT/pibench.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/pibench.o" '' "$OUT/PiBench"
+compile -DAMB_OS4 -c "$ROOT/apps/pibench/guest/amigaos4/main.c" -o "$OUT/guestbench.o"
+link "$ROOT/tools/build/os4.ld" "$OUT/guestbench.o" '' "$OUT/GuestBench"
+python3 "$ROOT/tools/build/make-bench-icon.py" "$OUT/PiBench.info"
 # What AmiPi603Update runs and reads from the unpacked release: the install script and the needs of the parts
 cp "$ROOT/apps/update/Update-AmiPi603" "$ROOT/apps/update/AmiPi603.req" "$ROOT/apps/amelinium/Install-Amelinium" "$OUT/"
 python3 "$ROOT/tools/build/make-icon.py" "$OUT/Install-Amelinium.info"      # the icon of the script, drawn here
 # ... and the versions of the programs, from their own version texts
 # (and where Update-AmiPi603 puts each: AmiPi603Update reads the installed version there. A new program is a line
 # here and its lines in Update-AmiPi603; the updater takes its list from this file)
-for at in SYS:Utilities/AmiPi603Update SYS:Utilities/PiMon SYS:Utilities/PiWiFi SYS:C/wifistatus SYS:Utilities/Install-Amelinium; do
+for at in SYS:Utilities/AmiPi603Update SYS:Utilities/PiMon SYS:Utilities/PiWiFi SYS:C/wifistatus SYS:Utilities/Install-Amelinium \
+          SYS:Utilities/PiBench SYS:C/GuestBench; do
     p=${at##*/}
     v=$(LC_ALL=C grep -a -o "\$VER: $p [0-9][0-9]*\.[0-9][0-9]*" "$OUT/$p" | head -n 1)
     [ -n "$v" ] || { echo "$p has no version text" >&2; exit 1; }

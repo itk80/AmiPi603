@@ -9,7 +9,7 @@
 ;   CD <folder>
 ;   Execute Update-AmiPi603
 ; PART=DRIVERS installs only the drivers (they load at the next start), PART=APPS only the programs
-; (AmiPi603Update, PiMon, PiWiFi, wifistatus, Install-Amelinium: no restart needed). Without PART: both.
+; (AmiPi603Update, PiMon, PiWiFi, wifistatus, Install-Amelinium, PiBench, GuestBench: no restart needed). Without PART: both.
 ; The first run copies the drivers in place to SYS:AmiPi603-backup/; later runs keep that copy. Turn the Amiga off and on afterwards.
 FailAt 21
 If NOT EXISTS amigappc-sd.device
@@ -94,6 +94,27 @@ If NOT "{PART}" EQ "DRIVERS"
       Search >NIL: {SYSTEM}.backdrop ":Utilities/Install-Amelinium"
       If WARN
         Echo ":Utilities/Install-Amelinium" >>{SYSTEM}.backdrop
+      EndIf
+    EndIf
+  EndIf
+  ; PiBench: timings of memory, MMU, task switches, integer and floating point work and 68k calls; GuestBench is
+  ; the same from a Shell. PiBench with its icon, on the desktop.
+  If EXISTS GuestBench
+    Copy GuestBench {SYSTEM}C/ QUIET
+  EndIf
+  If EXISTS PiBench
+    Copy PiBench {SYSTEM}Utilities/ QUIET
+    If NOT EXISTS {SYSTEM}Utilities/PiBench.info
+      If EXISTS PiBench.info
+        Copy PiBench.info {SYSTEM}Utilities/ QUIET
+      EndIf
+    EndIf
+    If NOT EXISTS {SYSTEM}.backdrop
+      Echo ":Utilities/PiBench" >{SYSTEM}.backdrop
+    Else
+      Search >NIL: {SYSTEM}.backdrop ":Utilities/PiBench"
+      If WARN
+        Echo ":Utilities/PiBench" >>{SYSTEM}.backdrop
       EndIf
     EndIf
   EndIf

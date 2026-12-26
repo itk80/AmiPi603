@@ -65,6 +65,7 @@ AmiPi603 started from a simple wish: to run AmigaOS 4.1 on my own Amiga 1200 wit
 | PiMon | `apps/pimon/pimon.c` | Monitor of the Pi, the AmigaOS tasks (PPC or 68k) and the system; see [PiMon](docs/PIMON.md). |
 | AmiPi603Update | `apps/update/AmiPi603Update.c` | Updates firmware, drivers and programs from AmigaOS, together or one part at a time. |
 | PiWiFi | `apps/piwifi/piwifi.c` | Wi-Fi networks and the TCP/IP values of the cable and of Wi-Fi, from the Workbench. |
+| PiBench, GuestBench | `apps/pibench/` | Timings of memory access, address translation, allocation, task switches, integer and floating point work and calls of 68k code; every test checks its own result. PiBench is the Workbench program, GuestBench the Shell command (JSON Lines). |
 | AmiPi603 Card Maker | `tools/mkcard/amipi603-card.py` | Application for Windows and macOS that makes the SD card from your own ISO and Kickstart. |
 | Card image builder | `tools/mkcard/amipi603-mkcard.py` | The same from the command line. |
 | Tests and toolbox | `tests/`, `docker/Dockerfile` | Host checks, hardware probes and cross-build environment. |

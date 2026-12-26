@@ -158,7 +158,8 @@ def install(system, artifacts, disc):
     # each with the user's own icon of a system tool placed by Workbench, and left out on the desktop.
     for tool, icon_of in (('AmiPi603Update', 'System/AmiUpdate/AmiUpdate.info'), ('PiMon', 'Utilities/ShowConfig.info'),
                           ('PiWiFi', 'Prefs/Internet.info'),
-                          ('Install-Amelinium', None)):       # a script with the icon that comes with it
+                          ('Install-Amelinium', None),        # a script with the icon that comes with it
+                          ('PiBench', None)):
         if not (artifacts / tool).is_file():
             continue
         utilities = directory(system, 'Utilities')
@@ -173,6 +174,8 @@ def install(system, artifacts, disc):
         if ':Utilities/' + tool not in lines:
             lines.append(':Utilities/' + tool)
         backdrop.write_text('\n'.join(lines) + '\n', encoding='latin-1', newline='\n')
+    if (artifacts / 'GuestBench').is_file():      # PiBench from a Shell, in artifact sets that have it
+        shutil.copyfile(artifacts / 'GuestBench', directory(system, 'C') / 'GuestBench')
     if (artifacts / 'PiWiFi').is_file():
         network = find(system, 'S/Network-Startup')
         text = network.read_text(encoding='latin-1')

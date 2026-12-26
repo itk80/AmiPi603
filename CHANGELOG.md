@@ -3,6 +3,7 @@
 The most important changes of each release. The full notes, with what was tested and what is known, are in [docs/RELEASE.md](docs/RELEASE.md).
 
 ## 0.4.0
+- Added to the 0.4.0 packages on 26 December 2026: PiBench (Workbench) and GuestBench (Shell), the benchmark that was the separate ppc-mmu-bench project, with three new tests: integer work (G13), floating point work (G14) and a call of 68k code from PowerPC code (G15). AmiPi603Update lists both; firmware and drivers are unchanged.
 - USB keyboards and mice (boot protocol) as the Amiga's own keyboard and mouse, on every supported Pi.
 - USB hubs, nested too; devices can be plugged in and out while AmigaOS runs.
 - USB storage read and write on the Raspberry Pi 5.
