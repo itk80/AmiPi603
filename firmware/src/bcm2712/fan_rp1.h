@@ -5,7 +5,7 @@
 
 /* RP1 PWM1 channel 3. The board DT specifies inverted polarity, 41566 ns. */
 #define FAN_RANGE 2078u
-#define FAN_TACH_STATUS (0xf2424000u + 1u * 8u) /* mapped IO_BANK1 */
+#define FAN_TACH_STATUS (0xf30d4000u + 1u * 8u) /* IO_BANK1 in the RP1 window */
 #define FAN_PWM_STATUS  (BCM2712_RP1_IO_BANK0_VA + 0x8000u + 11u * 8u)
 static inline void fan_rp1_update(uintptr_t pwm, uint32_t pct)
 {

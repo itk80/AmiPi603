@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: MPL-2.0
+// What Emu68 needs to start on the raspi3b machine of QEMU, with the PowerPC on
+/dts-v1/;
+
+/ {
+	compatible = "raspberrypi,3-model-b", "brcm,bcm2837";
+	model = "Raspberry Pi 3 Model B";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	emu68 {
+		enable-ppc = <1>;
+	};
+
+	chosen {
+		bootargs = "enable-ppc";
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0 0x3b400000>;
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0x7e000000 0x3f000000 0x01000000>, <0x40000000 0x40000000 0x00001000>;
+
+		local_intc: local_intc@40000000 {
+			compatible = "brcm,bcm2836-l1-intc";
+			reg = <0x40000000 0x100>;
+		};
+	};
+
+	__symbols__ {
+		local_intc = "/soc/local_intc@40000000";
+	};
+};

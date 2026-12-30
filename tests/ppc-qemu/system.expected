@@ -1,0 +1,17 @@
+# Results of system.s. Emu68 v26.0 with the AmiPi603 layers and the engine of AmiPi603 0.4.1 agree on all of them;
+# those of 1004, 1006 and 100d were also computed by hand from what the called code returns.
+# Some sums contain addresses in the ROM (SRR0): they change when rom.s or system.s changes before the test.
+1000 02b7f5fa
+1001 700c7b13
+1002 00002095
+1003 356b30da
+1004 d1bc4568
+1005 f18dd76d
+1006 6242bfa4
+1007 da2d87f0
+1008 612b9f26
+1009 855a5d44
+100a 54abf90e
+100b 25b58216
+100d aad0507e
+100c 294e3470

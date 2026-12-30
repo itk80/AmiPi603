@@ -1,4 +1,13 @@
 /*
+    Copyright © 2025-2026 Claude Schwarz <claude.schwarz@gmail.com>
+    Copyright © Emu68 contributors, see AUTHORS
+
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+
+/*
  * support_rpi5.c - Minimal-Invasive Raspberry Pi 5 (BCM2712 + RP1) Platform Layer for Emu68
  *
  * - Endian-safe (`-mbig-endian` / `SCTLR_EL1.EE = 1`) MMIO & SRAM mailbox access via `rd32le`/`wr32le`/`LE32`
@@ -9,10 +18,6 @@
  *   initializes RP1 Cortex-M3 `PROC_PIO0` firmware mailbox, and provides `DW-AXI-DMAC` helpers
  */
 
-
-#if PI5_RAMPERF
-#include "ramperf.h"
-#endif
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -20,292 +25,38 @@
 #include "A64.h"
 #include "config.h"
 #include "devicetree.h"
+#include "EmuLogo.h"
 #include "globals.h"
+#if PI5_RAMPERF
+#include "ramperf.h"
+#endif
 #include "mmu.h"
+#include "tlsf.h"
+#include "version.h"
 #ifdef PISTORM
 #include "ps_protocol.h"
 #endif
 #include "bcm2712_rp1.h"
-#include "fan_rp1.h"
 #include "support.h"
 #include "support_rpi.h"
+#include "logo/logo_emu68.h"
+#include "logo/logo_ppc.h"
+#include "logo/logo_pistorm.h"
 
-#if PPC_BOARD
-/* Record faults in RAM even when a fault occurs inside the UART lock.
- * Core 2 drains this buffer outside the exception path. */
-#define LOG_SIZE 4096
-static uint8_t log_ring[LOG_SIZE];
-static volatile uint32_t log_total;
-static void mon_put(char c);   /* monitor port log, defined after the mailbox call */
-#include "bcm2712_fan.h"       /* temperature for the monitor port */
-#include "../raspi/ppc_diagnostics_impl.h"
-#if PI5_CONSOLE_MAC
-#include "ppc_console.h"
-#include "fault_text.h"
-static struct ConsoleRing console_ring;
-uint8_t pi5_console_tail[CON_BYTES];
-#endif
-#if PI5_DIAG_HDMI
-#include "ppc_screen.h"
-static struct Pi5Screen screen;
-static uint8_t screen_busy;
-#if PI5_RTG
-/* Core 0 owns the surface while a guest mode is active. The logger and
- * the sampler never wait for it, UART and SWD continue independently. */
-#include "ppc_rtg.h"
-static struct Pi5Scanout scanout;
-static int rtg_owned;
-int pi5_rtg_ready(void) { return screen.base != 0; }
-
-/* Read-only physical framebuffer information from the validated mailbox reply. */
-uint32_t pi5_rtg_info(unsigned offset)
-{
-    if (!screen.base) return 0;
-    switch (offset) {
-        case 0x54: return (screen.width << 16) | screen.height;
-        case 0x58: return screen.bytes * 8;
-        case 0x5c: return screen.pitch;
-        default: return 0;
-    }
-}
-
-void pi5_rtg_stop(void)
-{
-    if (!rtg_owned) return;
-    rtg_owned = 0;
-    scanout.width = 0;
-    screen.col = 0;
-    screen.row = 2;
-    __atomic_clear(&screen_busy, __ATOMIC_RELEASE);
-}
-
-/* A rectangle of the guest's picture for another painter on this core (the finished pictures of the user host's
- * GPU): the scanout leaves it alone from now on. Gives where its first pixel is in the HDMI surface and the
- * surface's pitch, 0 if the guest's picture is not shown one to one in 32 bits. */
-void pi5_rtg_hole_off(void);
-volatile uint8_t *pi5_rtg_hole(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t *pitch)
-{
-    if (!rtg_owned || screen.bytes != 4 || !scanout.width || scanout.cols != scanout.width ||
-        scanout.rows != scanout.height || !w || !h || x > scanout.width || w > scanout.width - x ||
-        y > scanout.height || h > scanout.height - y) return 0;
-    if (scanout.whole) pi5_rtg_hole_off();
-    if (!scanout.width) return 0;
-#if PI5_SCAN_DELTA
-    if (scanout.hole_w && (scanout.hole_x != x || scanout.hole_y != y || scanout.hole_w != w || scanout.hole_h != h))
-        scanout.cached_rows = 0;    /* the place moved: where it was is painted again from the guest's memory */
-#endif
-    scanout.hole_x = x;
-    scanout.hole_y = y;
-    scanout.hole_w = w;
-    scanout.hole_h = h;
-    scanout.hole_offset = scanout.offset;
-    *pitch = screen.pitch;
-    return screen.base + (scanout.top + y) * screen.pitch + (scanout.left + x) * 4;
-}
-
-/* The whole surface for a picture of w by h in its middle, black around it: the guest's picture is not painted
-   until the place is given back or the guest shows another screen. The surface's size: width << 16 | height. */
-unsigned pi5_rtg_size(void)
-{
-    return rtg_owned && screen.bytes == 4 && scanout.width ? screen.width << 16 | screen.height : 0;
-}
-
-volatile uint8_t *pi5_rtg_whole(unsigned w, unsigned h, uint32_t *pitch)
-{
-    if (!pi5_rtg_size() || !w || !h || w > screen.width || h > screen.height) return 0;
-    if (!scanout.whole || scanout.hole_w != w || scanout.hole_h != h) {
-        for (unsigned y = 0; y < screen.height; ++y) {
-            volatile uint32_t *p = (volatile uint32_t *)(screen.base + y * screen.pitch);
-            for (unsigned x = 0; x < screen.width; ++x) p[x] = 0;
-        }
-    }
-    scanout.whole = 1;
-    scanout.hole_x = scanout.hole_y = 0;
-    scanout.hole_w = w;
-    scanout.hole_h = h;
-    scanout.hole_offset = scanout.offset;
-    *pitch = screen.pitch;
-    return screen.base + (screen.height - h) / 2 * screen.pitch + (screen.width - w) / 2 * 4;
-}
-
-void pi5_rtg_hole_off(void)
-{
-    if (!scanout.hole_w) return;
-    scanout.hole_w = 0;
-    if (scanout.whole) scanout.width = 0;   /* fitted and cleared again at the next refresh */
-    scanout.whole = 0;
-#if PI5_SCAN_DELTA
-    scanout.cached_rows = 0;    /* every row is painted again from the guest's memory */
-#endif
-}
-
-#if PI5_RTG_PROFILE || PI5_SCAN_AB
-/* A single writer on core 0. Published samples remain immutable until reboot. */
-static unsigned scan_times[256], scan_count, scan_warm;
-#if PI5_SCAN_AB
-static unsigned scan_pixels[256];
-#endif
-unsigned pi5_scan_query(unsigned index)
-{
-    unsigned n = __atomic_load_n(&scan_count, __ATOMIC_ACQUIRE);
-    if (index == 256) return n;
-    if (index == 257) return bcm2712_cntfrq();
-#if PI5_SCAN_AB
-    if (index >= 512 && index - 512 < n) return scan_pixels[index - 512];
-#endif
-    return index < n ? scan_times[index] : 0;
-}
-#endif
-
-#if PI5_WATCH_HOST
-static unsigned watch_frames;
-#endif
-void pi5_rtg_frame(const struct Pi5View *v, uint8_t *const *pages)
-{
-    if (!screen.base || !pi5_view_valid(v)) return;
-    if (!rtg_owned) {
-        if (__atomic_test_and_set(&screen_busy, __ATOMIC_ACQUIRE)) return;
-        rtg_owned = 1;
-    }
-#if PI5_RTG_PROFILE || PI5_SCAN_AB
-    unsigned n = __atomic_load_n(&scan_count, __ATOMIC_RELAXED);
-    int sample = n < 256 && v->depth == 16 && v->width == 1920 && v->height == 1080 &&
-                 v->pitch == 3840 && !(v->offset & 1) && screen.bytes == 4 &&
-                 screen.width == 1920 && screen.height == 1080 && scan_warm++ >= 120;
-    /* Four ABBA cycles of sixteen frames per block. */
-#if PI5_SCAN_AB
-    scanout.baseline = sample && ((n & 63) < 16 || (n & 63) >= 48);
-#else
-    scanout.reference = sample && ((n & 63) < 16 || (n & 63) >= 48);
-#endif
-    uint64_t start = sample ? bcm2712_cntpct() : 0;
-#endif
-    pi5_present(&scanout, &screen, v, pages);
-#if PI5_WATCH_HOST
-    __atomic_fetch_add(&watch_frames,1,__ATOMIC_RELAXED);
-#if PI5_BLACKBOX
-    bb_beat();
-#endif
-#endif
-#if PI5_RTG_PROFILE || PI5_SCAN_AB
-    if (sample) {
-        scan_times[n] = bcm2712_cntpct() - start;
-#if PI5_SCAN_AB
-        scan_pixels[n] = scanout.written;
-#endif
-        __atomic_store_n(&scan_count, n + 1, __ATOMIC_RELEASE);
-    }
-#endif
-#if PI5_USB_CYCLE
-    extern uint32_t pi5_usb_trace(unsigned);
-    extern uint32_t pi5_usb_read_report(void);
-    extern uint32_t pi5_usb_status(unsigned, unsigned);
-    char usb[100];
-    char *tail = diagHex(usb, "USB cycle=", pi5_usb_trace(0), 8);
-    tail = diagHex(tail, " step=", pi5_usb_trace(1), 2);
-    tail = diagHex(tail, " poll=", pi5_usb_trace(2), 8);
-    tail = diagHex(tail, " read=", pi5_usb_read_report(), 8);
-    tail = diagHex(tail, " media=", pi5_usb_status(0,4), 2);
-    *tail = 0;
-    pi5_status_line(&screen, 0, usb);
-    tail = diagHex(usb, "USB cmd=", pi5_usb_status(0,1), 8);
-    tail = diagHex(tail, " error=", pi5_usb_status(0,3), 8);
-    tail = diagHex(tail, " PPC=", __atomic_load_n(&ppc_heartbeat.pc, __ATOMIC_RELAXED), 8);
-    tail = diagHex(tail, " fault=", ppcHostFaults(), 2);
-    *tail = 0;
-    pi5_status_line(&screen, 1, usb);
-#if PI5_SCAN_DELTA
-    scanout.overlay_rows = 20 * screen.scale;
-#endif
-#endif
-#if PI5_ETH
-    /* Transient status on the physical monitor only, inside the repainted area. */
-    extern void pi5_eth_status(char line[96], char detail[96]);
-    static uint64_t first;
-    uint64_t now = bcm2712_cntpct();
-    if (!first) first = now;
-    uint64_t elapsed = (now - first) / bcm2712_cntfrq();
-    if (elapsed < 20
-#if PI5_ETH_DIAG
-        || elapsed < 180 || elapsed % 60 < 8
-#endif
-    ) {
-        char line[96], detail[96];
-        pi5_eth_status(line, detail);
-        struct Pi5Screen strip = screen;
-        strip.base += scanout.top * screen.pitch + scanout.left * screen.bytes;
-        if (scanout.cols < 80 * 8 * strip.scale) strip.scale = 1;
-        strip.cols = scanout.cols / (8 * strip.scale);
-        if (scanout.rows >= 20 * strip.scale) {
-            pi5_status_line(&strip, 0, line);
-            pi5_status_line(&strip, 1, detail);
-#if PI5_SCAN_DELTA
-            scanout.overlay_rows = 20 * strip.scale;
-#endif
-        }
-    }
-#endif
-}
-#endif
-
-/* CPU 2 updates only the two reserved rows. Never wait for a log lock. */
-static void pi5_screen_sample(void)
-{
-    if (!screen.base) return;
-    extern void SDState(uint32_t *out);
-    extern void BPPCState(uint32_t *out);
-    static unsigned sample;
-    uint32_t sd[2], board[8];
-    SDState(sd);
-    BPPCState(board);
-    char line[116];
-    char *end = diagHex(line, "AmiPi603  Pi5  sample=", ++sample, 4);
-    end = diagHex(end, "  PPC-PC=", __atomic_load_n(&ppc_heartbeat.pc, __ATOMIC_RELAXED), 8);
-    end = diagHex(end, "  run=", board[2], 1);
-    end = diagHex(end, "  pause=", board[3], 1);
-    end = diagHex(end, "  fault=", ppcHostFaults(), 2);
-    *end = 0;
-    pi5_status_line(&screen, 0, line);
-    end = diagHex(line, "SD requests=", sd[0], 8);
-    end = diagHex(end, "  LBA=", sd[1], 8);
-    end = diagHex(end, "  MapROM=", board[6] >> 24, 1);
-    end = diagHex(end, "  halt68k=", board[6] >> 16, 1);
-    end = diagHex(end, "  reset=", board[4], 4);
-    {
-        /* FPGA link: load result (0 flashed, 1 skipped, 8/9 not done), first handshake (5032 = Pi 5 gateware), timeouts */
-        extern void PI5BusDiag(uint32_t *out);
-        uint32_t bus[3];
-        PI5BusDiag(bus);
-        end = diagHex(end, "  FPGA=", bus[0], 1);
-        end = diagHex(end, " sig=", bus[1] >> 16, 4);
-        end = diagHex(end, " st=", bus[1] & 0xffff, 4);
-        end = diagHex(end, " err=", bus[2], 4);
-    }
-    *end = 0;
-    pi5_status_line(&screen, 1, line);
-}
-#endif
-#endif
-
-/* Unused VC4 framebuffer globals referenced by generic RasPi/PPC code */
+/* VC7 boot splash framebuffer globals (referenced by generic RasPi/PPC code) */
 void    *framebuffer = NULL;
 uint32_t pitch       = 0;
 uint32_t fb_width    = 0;
 uint32_t fb_height   = 0;
 
-struct Size get_display_size(void) {
-    struct Size sz = { 0, 0 };
-    return sz;
-}
+#include "ppc_support_screen.inc"
 
-void init_display(struct Size dimensions, void **fb_out, uint32_t *pitch_out) {
-    (void)dimensions;
-    if (fb_out) *fb_out = NULL;
-    if (pitch_out) *pitch_out = 0;
-}
+extern const uint32_t topaz8_charloc[];
+extern const uint8_t  topaz8_chardata[];
 
-static int               g_serial_up   = 0;
-static volatile uint32_t g_print_owner = 0; /* 0 = free, (cpu_id + 1) = held */
+static int               g_serial_up         = 0;
+static int               g_rp1_pio_fw_failed = 0;
+static volatile uint32_t g_print_owner       = 0; /* 0 = free, (cpu_id + 1) = held */
 
 static inline uint32_t bcm2712_cur_cpu_tag(void) {
     uint64_t mpidr;
@@ -377,89 +128,6 @@ void bcm2712_tele_putc(char c) {
     }
 #endif
 }
-
-#if PPC_BOARD
-void pi5_fault_poll(void)
-{
-#if PI5_WATCH_HOST
-    extern void pi5_watch_send(const uint32_t *);
-    extern void pi5_watch_comp(uint32_t *);
-    extern unsigned pi5_watch_gpu(void);
-    uint64_t beat=__atomic_load_n(&ppc_heartbeat.ticks,__ATOMIC_ACQUIRE);
-    uint64_t now=bcm2712_cntpct(), freq=bcm2712_cntfrq();
-    uint32_t fields[11];
-    fields[0]=beat && freq && now>=beat ? (now-beat)*1000/freq : UINT32_MAX;
-    fields[1]=(ppcHostFaults()<<8) |
-        (__atomic_load_n(&ppc_heartbeat.paused,__ATOMIC_RELAXED) ? 2 : 0) |
-        ((__atomic_load_n(&ppc_heartbeat.msr,__ATOMIC_RELAXED)>>15)&1);
-    fields[2]=__atomic_load_n(&watch_frames,__ATOMIC_RELAXED);
-    pi5_watch_comp(fields+3);
-    fields[10]=pi5_watch_gpu();
-#if PI5_CONSOLE_MAC
-    extern void SDState(uint32_t *);
-    extern void BPPCState(uint32_t *);
-    uint32_t sd[2], board[8];
-    SDState(sd);
-    BPPCState(board);
-    uint32_t info[CON_META]={
-        freq ? now/freq : 0,
-        __atomic_load_n(&ppc_heartbeat.pc,__ATOMIC_RELAXED),
-        sd[0], board[2], board[4], (uint32_t)bcm2712_temp_mc(),
-        bcm2712_fan_info(0x6c), bcm2712_fan_info(0x7c),
-        bcm2712_fan_info(0x9c), __atomic_load_n(&console_ring.dropped,__ATOMIC_RELAXED)
-    };
-    for (unsigned i=0;i<CON_META;++i) consoleWord(pi5_console_tail+4*i,info[i]);
-    consoleBatch(&console_ring,pi5_console_tail+CON_META*4);
-#endif
-    pi5_watch_send(fields);
-#endif
-#if PI5_DIAG_HDMI
-    if (!__atomic_test_and_set(&screen_busy, __ATOMIC_ACQUIRE)) {
-        pi5_screen_sample();
-        __atomic_clear(&screen_busy, __ATOMIC_RELEASE);
-    }
-#endif
-#if PI5_CONSOLE_MAC
-    /* The faulting core is parked. Never access ELR in the vector itself. */
-    static unsigned seen;
-    extern char __bootstrap_start[];
-    extern void __vectors_start(void);
-    for (unsigned core=0; core<4; ++core) {
-        struct HostFault *rec = &host_fault[4+core];
-        if ((seen & (1u<<core)) || __atomic_load_n(&rec->claimed, __ATOMIC_ACQUIRE)!=2) continue;
-        seen |= 1u<<core;
-        uint32_t insn;
-        if (pi5TextWord(rec->elr, (uintptr_t)__bootstrap_start, (uintptr_t)&__vectors_start, &insn)) {
-            char line[96];
-            char *out=diagHex(line, "\n[HOST-TEXT] core=", core, 1);
-            out=diagHex(out, " ELR=", rec->elr, 16);
-            out=diagHex(out, " word=", insn, 8);
-            *out++='\n';
-            diagLog(line, out-line);
-        }
-    }
-#endif
-    static uint32_t consumed;
-    uint32_t end = __atomic_load_n(&log_total, __ATOMIC_ACQUIRE);
-    if (end - consumed > LOG_SIZE) consumed = end - LOG_SIZE;
-    while (consumed != end) {
-        uint8_t ch = __atomic_exchange_n(&log_ring[consumed % LOG_SIZE], 0, __ATOMIC_ACQUIRE);
-        if (!ch) break; /* Producer still filling this line. */
-        ++consumed;
-#if PI5_CONSOLE_MAC
-        /* Only the diagnostic ring writes these two kinds of records. */
-        static struct ConsoleLine diag;
-        if (ch=='\n') {
-            if (diag.used) consolePush(&console_ring,&diag);
-            diag.used=0;
-        } else consoleChar(&diag,ch);
-#endif
-        bcm2712_tele_putc(ch);
-        mon_put((char)ch);
-    }
-}
-#endif
-
 
 static void bcm2712_putc_cb(void *io_base, char chr) {
 #if PPC_BOARD
@@ -545,16 +213,7 @@ void vkprintf(const char *restrict format, va_list args) {
 #define MBOX_STATUS_EMPTY           0x40000000u
 #define MBOX_CH_PROP                8u
 
-#if PPC_BOARD && PI5_PCM
-#include "pi5_pcm.h"
-/* Set while the housekeeper core waits for the monitor's mailbox answers: HDMI audio is fed meanwhile */
-static volatile uint8_t mbox_feed_pcm;
-#define MBOX_WAIT() do { if (mbox_feed_pcm) pi5PcmService(); bcm2712_udelay(1); } while (0)   /* keeps the timeouts */
-#else
-#define MBOX_WAIT() bcm2712_udelay(1)
-#endif
-
-static bool bcm2712_vpu_mbox_call(void) {
+bool bcm2712_vpu_mbox_call(void) {
     uint32_t bus_addr = ((uint32_t)BCM2712_VPU_PROP_PHYS & ~0xC0000000u) | 0xC0000000u;
     dsb();
 
@@ -582,150 +241,7 @@ static bool bcm2712_vpu_mbox_call(void) {
     return false;
 }
 
-#if PPC_BOARD
-/*
-    Monitor port 0x0400 (PiMon, AmiPi603Update): the registers of the Pi 4 (src/raspi/rc.c, MonitorPort), here from
-    the VideoCore mailbox of the Pi 5 and a 64 KiB ring of everything the firmware logs. No log of the run before.
-*/
-#define MON_LOG_SIZE 65536
-static uint8_t mon_log[MON_LOG_SIZE];
-static volatile uint32_t mon_log_total;
-static uint32_t mon[8];
-static volatile uint8_t mon_asked;
-
-static void mon_put(char c)
-{
-    const uint32_t at = __atomic_fetch_add(&mon_log_total, 1, __ATOMIC_RELAXED);
-    mon_log[at % MON_LOG_SIZE] = c;
-}
-
-/* One mailbox property with two argument words: the first or the second word of the answer, 0 on failure */
-static uint32_t mon_prop(uint32_t tag, uint32_t a, uint32_t b, int second)
-{
-    static const unsigned words = 8;
-    const uint32_t req[8] = { words * 4u, 0u, tag, 8u, 0u, a, b, 0u };
-    for (unsigned i = 0; i < words; ++i) wr32le(BCM2712_VPU_PROP_VA + i * 4u, req[i]);
-#if PI5_PCM
-    mbox_feed_pcm = 1;
-#endif
-    const bool ok = bcm2712_vpu_mbox_call();
-#if PI5_PCM
-    mbox_feed_pcm = 0;
-#endif
-    if (!ok) return 0;
-    return rd32le(BCM2712_VPU_PROP_VA + (second ? 24u : 20u));
-}
-
-/* From the housekeeper: a new sample when the guest asked, at most two a second */
-void pi5_monitor_service(void)
-{
-    static uint64_t last;
-    if (!mon_asked) return;
-    const uint64_t now = bcm2712_cntpct(), freq = bcm2712_cntfrq();
-    if (last && now - last < freq / 2) return;
-    last = now;
-    mon[2] = (uint32_t)bcm2712_temp_mc();
-    mon[3] = mon_prop(0x00030046u, 0, 0, 0);        /* throttled */
-    mon[4] = mon_prop(0x00030002u, 3, 0, 1);        /* ARM clock set */
-    mon[5] = mon_prop(0x00030047u, 3, 0, 1);        /* ARM clock measured */
-    mon[6] = mon_prop(0x00030003u, 1, 0, 1);        /* core voltage */
-    if (!mon[7]) mon[7] = mon_prop(0x00010002u, 0, 0, 0);  /* board revision */
-    mon_asked = 0;
-    __atomic_fetch_add(&mon[1], 1, __ATOMIC_RELEASE);
-}
-
-uint32_t MonitorPort(uint32_t offset, int size, int write, uint32_t value)
-{
-    extern const char _verstring_object[];
-    const uint32_t r = (offset & 0xfc) >> 2;
-    static uint32_t at;                                 /* one reader at a time */
-
-    if (size != 4) return 0;
-#if PI5_RTG
-    if (r == 59) return write ? 0 : pi5_rtg_size();     /* the HDMI surface: width << 16 | height (0: not the guest's) */
-    if (r == 60) {      /* a pixel of the HDMI surface as it is shown (for tests): write x << 16 | y, read 0x00RRGGBB */
-        static uint32_t where;
-        const uint32_t x = where >> 16, y = where & 0xffff;
-
-        if (write) { where = value; return 0; }
-        if (!screen.base || screen.bytes != 4 || x >= screen.width || y >= screen.height) return 0xff000000u;
-        return __builtin_bswap32(*(volatile uint32_t *)(screen.base + y * screen.pitch + x * 4)) & 0xffffff;
-    }
-#endif
-#if USER_HOST
-    if (r == 61 || r == 62) {       /* the user-level host: the memory shared with it; asks for a run, tells how it went */
-        extern uint32_t user_host_port(unsigned r, int write, uint32_t value);
-        return user_host_port(r, write, value);
-    }
-#endif
-    if (write) {
-        if (r == 1) mon_asked = 1;
-        if (r == 13) at = value;
-        return 0;
-    }
-#if PI5_BLACKBOX
-    if (r == 11) return 0x42425831;
-    if (r == 14) return BB_R(rdbb.n);
-    if (r == 15) return bb_waiters();
-#endif
-    if (r == 12) return mon_log_total;
-    if (r == 13) {
-        uint32_t word = 0;
-        const uint32_t total = __atomic_load_n(&mon_log_total, __ATOMIC_ACQUIRE);
-        if (total > MON_LOG_SIZE && at < total - MON_LOG_SIZE) at = total - MON_LOG_SIZE;
-        for (int k = 0; k < 4; k++, at++) word = (word << 8) | (at < total ? mon_log[at % MON_LOG_SIZE] : 0);
-        return word;
-    }
-    if (r == 0) return 0x41504d4e;                      /* APMN */
-    if (r < 8) return __atomic_load_n(&mon[r], __ATOMIC_ACQUIRE);
-    if (r == 8) return (uint32_t)(bcm2712_cntpct() / bcm2712_cntfrq());
-    if (r == 9) {
-#if PI5_ETH
-        extern uint32_t pi5_eth_link(void);
-        return pi5_eth_link();
-#else
-        return 0;
-#endif
-    }
-    if (r == 10) return ppcHostFaults();
-
-#if PI5_RAMPERF
-    if (r >= 34 && r < 34 + RD_WORDS) return rd_get(r - 34);
-#endif
-    if (r == 32) return PPC_PAULA_CLOCK_HZ;
-    if (r == 33) return AMIPI603_RELEASE;
-    if (r >= 16 && r < 32) {
-        uint32_t i = 0, word = 0;
-        const uint32_t from = (r - 16) * 4;
-        const char *text = _verstring_object;
-        while (text[i] && i < from) i++;
-        for (int k = 0; k < 4; k++) { word = (word << 8) | (uint8_t)text[i]; if (text[i]) i++; }
-        return word;
-    }
-    return 0;
-}
-#endif
-
-#if PPC_BOARD && PI5_DIAG_HDMI
-static void pi5_screen_init(void)
-{
-    uint32_t reply[sizeof(pi5_fb_request) / sizeof(uint32_t)];
-    for (unsigned i = 0; i < sizeof(reply) / sizeof(*reply); ++i)
-        wr32le(BCM2712_VPU_PROP_VA + i * 4, pi5_fb_request[i]);
-    if (!bcm2712_vpu_mbox_call()) return;
-    for (unsigned i = 0; i < sizeof(reply) / sizeof(*reply); ++i)
-        reply[i] = rd32le(BCM2712_VPU_PROP_VA + i * 4);
-    uint32_t pa = pi5_fb_layout(&screen, reply);
-    if (!pa) return;
-    screen.base = (volatile uint8_t *)BCM2712_PA_TO_UNCACHED_KVA(pa);
-    for (unsigned y = 0; y < reply[11]; ++y) {
-        volatile uint32_t *line = (volatile uint32_t *)(screen.base + y * screen.pitch);
-        for (unsigned x = 0; x < screen.pitch / 4; ++x) line[x] = 0;
-    }
-    pi5_status_line(&screen, 0, "AmiPi603  Pi 5  starting");
-    kprintf("[HDMI] Pi 5 diagnostics %ux%u depth %u\n", reply[10], reply[11], reply[15]);
-}
-#endif
+#include "ppc_support_monitor.inc"
 
 static uint32_t bcm2712_vpu_get_clock_hz(uint32_t tag, uint32_t clk_id) {
     wr32le(BCM2712_VPU_PROP_VA +  0u, 8u * 4u);
@@ -764,6 +280,390 @@ uint32_t bcm2712_vpu_boost_arm_clock(void) {
 }
 
 /* =========================================================================
+ * 2a. BCM2712 VPU Property Mailbox Boot Splash (Emu68 + PiStorm Logo)
+ * ========================================================================= */
+struct Size get_display_size(void) {
+    struct Size sz = { 0, 0 };
+    wr32le(BCM2712_VPU_PROP_VA +  0u, 8u * 4u);
+    wr32le(BCM2712_VPU_PROP_VA +  4u, 0u);
+    wr32le(BCM2712_VPU_PROP_VA +  8u, 0x00040003u); /* GET_PHYSICAL_WIDTH_HEIGHT */
+    wr32le(BCM2712_VPU_PROP_VA + 12u, 8u);
+    wr32le(BCM2712_VPU_PROP_VA + 16u, 0u);
+    wr32le(BCM2712_VPU_PROP_VA + 20u, 0u);
+    wr32le(BCM2712_VPU_PROP_VA + 24u, 0u);
+    wr32le(BCM2712_VPU_PROP_VA + 28u, 0u);
+    if (!bcm2712_vpu_mbox_call()) return sz;
+    sz.width  = rd32le(BCM2712_VPU_PROP_VA + 20u);
+    sz.height = rd32le(BCM2712_VPU_PROP_VA + 24u);
+    return sz;
+}
+
+void init_display(struct Size dimensions, void **fb_out, uint32_t *pitch_out) {
+    if (fb_out)    *fb_out    = NULL;
+    if (pitch_out) *pitch_out = 0;
+    if (dimensions.width == 0 || dimensions.height == 0) return;
+
+    uint32_t c = 1u;
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0u);
+
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0x00048003u); /* SET_PHYSICAL_WIDTH_HEIGHT */
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 8u);
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0u);
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, dimensions.width);
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, dimensions.height);
+
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0x00048004u); /* SET_VIRTUAL_WIDTH_HEIGHT */
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 8u);
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0u);
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, dimensions.width);
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, dimensions.height);
+
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0x00048005u); /* SET_DEPTH (16-bit RGB565) */
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 4u);
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0u);
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 16u);
+
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0x00040001u); /* ALLOCATE_BUFFER */
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 8u);
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0u);
+    uint32_t pos_base = c;
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 64u);
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0u);
+
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0x00040008u); /* GET_PITCH */
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 4u);
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0u);
+    uint32_t pos_pitch = c;
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0u);
+
+    wr32le(BCM2712_VPU_PROP_VA + (c++) * 4u, 0u);          /* END TAG */
+    wr32le(BCM2712_VPU_PROP_VA + 0u, c * 4u);
+
+    if (!bcm2712_vpu_mbox_call()) return;
+
+    uint32_t bus_base = rd32le(BCM2712_VPU_PROP_VA + pos_base * 4u);
+    uint32_t fb_pitch = rd32le(BCM2712_VPU_PROP_VA + pos_pitch * 4u);
+    if (bus_base == 0u || fb_pitch == 0u) return;
+
+    uint32_t pa = bus_base & ~0xC0000000u;
+    void *va = (void *)(uintptr_t)BCM2712_PA_TO_UNCACHED_KVA(pa);
+    kprintf("[BOOT] Display %ux%u, FB bus=0x%08x pa=0x%08x pitch=%u\n",
+            dimensions.width, dimensions.height, bus_base, pa, fb_pitch);
+
+    if (fb_out)    *fb_out    = va;
+    if (pitch_out) *pitch_out = fb_pitch;
+}
+
+static enum LogoTheme g_logo_theme = GRAY;
+static uint32_t g_text_x = 0;
+static uint32_t g_text_y = 0;
+
+static uint16_t bcm2712_map_color(uint8_t gray) {
+    int r = gray, g = gray, b = gray;
+    if (g_logo_theme == BLACK) {
+        g = ((120 - (int)gray) * 5) / 4;
+        if (g < 0) g = 0;
+        if (g > 255) g = 255;
+        return (uint16_t)((g >> 3) | ((g >> 2) << 5) | ((g >> 3) << 11));
+    }
+    if (g_logo_theme != GRAY) {
+        int gi = 240 - (int)gray;
+        switch (g_logo_theme) {
+            case CLAY:   r = -385 + ((gi *  902) >> 8); g = -171 + ((gi *  434) >> 8); b =  -71 + ((gi *  211) >> 8); break;
+            case REGAL:  r = -456 + ((gi * 1030) >> 8); g = -271 + ((gi *  668) >> 8); b =   69 + ((gi *   11) >> 8); break;
+            case REEF:   r = -540 + ((gi * 1191) >> 8); g =  -97 + ((gi *  334) >> 8); b =  -18 + ((gi *  167) >> 8); break;
+            case ORCHID: r = -229 + ((gi *  584) >> 8); g = -473 + ((gi * 1069) >> 8); b = -302 + ((gi *  768) >> 8); break;
+            case DUNE:   r = -426 + ((gi * 1007) >> 8); g = -315 + ((gi *  796) >> 8); b = -173 + ((gi *  518) >> 8); break;
+            case EMBER:  r = -432 + ((gi *  996) >> 8); g = -239 + ((gi *  584) >> 8); b = -239 + ((gi *  584) >> 8); break;
+            case MOSS:   r =  806 + ((gi * -1197) / 256); g = 684 + ((gi * -941) / 256); b = 708 + ((gi * -1002) / 256); break;
+            case BONE:   r = -510 + ((gi * 1152) >> 8); g = -492 + ((gi * 1113) >> 8); b = -439 + ((gi * 1007) >> 8); break;
+            case PURPLE: r = -330 + ((gi *  848) >> 8); g = -343 + ((gi *  768) >> 8); b =  -91 + ((gi *  341) >> 8); break;
+            case WB13:   r = -665 + ((gi * 1419) >> 8); g =  -48 + ((gi *  284) >> 8); b =  613 + ((gi * -946) / 256); break;
+            case WB20i:  r =  -75 + ((gi *  378) >> 8); g =   47 + ((gi *  189) >> 8); b =  232 + ((gi *  -95) / 256); break;
+            case WB20:   r =  347 + ((gi * -378) / 256); g = 259 + ((gi * -189) / 256); b = 126 + ((gi *   95) >> 8); break;
+            default: break;
+        }
+        if (r < 0) r = 0; else if (r > 255) r = 255;
+        if (g < 0) g = 0; else if (g > 255) g = 255;
+        if (b < 0) b = 0; else if (b > 255) b = 255;
+    }
+    return (uint16_t)((b >> 3) | ((g >> 2) << 5) | ((r >> 3) << 11));
+}
+
+static void bcm2712_fb_putc(void *unused, char ch) {
+    (void)unused;
+    uint8_t c = (uint8_t)ch;
+    if (!framebuffer || !pitch) return;
+    if (c == 10) {
+        g_text_x = 0;
+        g_text_y++;
+        return;
+    }
+    if (c < 32) return;
+    uint16_t *pos = (uint16_t *)((uintptr_t)framebuffer + (g_text_y * 16u + 5u) * pitch);
+    pos += 4u + g_text_x * 8u;
+    uint32_t loc = (topaz8_charloc[c - 32] >> 16) >> 3;
+    const uint8_t *data = &topaz8_chardata[loc];
+    const uint16_t color = LE16(bcm2712_map_color(40));
+    for (int y = 0; y < 16; y++) {
+        uint8_t byte = *data;
+        for (int x = 0; x < 8; x++) {
+            if (byte & (0x80u >> x)) pos[x] = color;
+        }
+        if (y & 1) data += 192;
+        pos += pitch / 2u;
+    }
+    g_text_x++;
+}
+
+static struct EmuLogo *bcm2712_rle_decode(uint8_t *logo_rle, uint32_t length) {
+    uint32_t w = 0, h = 0;
+    uint8_t *p = logo_rle;
+    while (1) {
+        w = (w << 7) | (*p & 0x7fu);
+        if ((*p++ & 0x80u) == 0u) break;
+    }
+    while (1) {
+        h = (h << 7) | (*p & 0x7fu);
+        if ((*p++ & 0x80u) == 0u) break;
+    }
+    uint32_t hdr = (uint32_t)(p - logo_rle);
+    if (hdr >= length) return NULL;
+    logo_rle = p;
+    length  -= hdr;
+
+    uint32_t total = w * h;
+    struct EmuLogo *logo = (struct EmuLogo *)tlsf_malloc(tlsf, sizeof(struct EmuLogo) + total);
+    if (!logo) return NULL;
+    logo->el_Width  = w;
+    logo->el_Height = h;
+    logo->el_Data   = (uint8_t *)((uintptr_t)logo + sizeof(struct EmuLogo));
+
+    uint32_t pos = 0, outpos = 0;
+    while (pos < length && outpos < total) {
+        unsigned char c = logo_rle[pos++];
+        int diff = (c & 0x40u) ? 1 : 0;
+        uint32_t count = c & 0x3fu;
+        while ((c & 0x80u) && pos < length) {
+            count <<= 7;
+            c = logo_rle[pos++];
+            count |= c & 0x7fu;
+        }
+        if (diff) {
+            for (uint32_t i = 0; i < count && pos < length && outpos < total; i++) {
+                logo->el_Data[outpos++] = logo_rle[pos++];
+            }
+        } else {
+            if (pos >= length) break;
+            uint8_t pix = logo_rle[pos++];
+            for (uint32_t i = 0; i < count && outpos < total; i++) {
+                logo->el_Data[outpos++] = pix;
+            }
+        }
+    }
+    return logo;
+}
+
+static void bcm2712_draw_logo(struct EmuLogo *logo, uint32_t start_x, uint32_t start_y) {
+    if (!logo || !framebuffer || !pitch) return;
+    uint32_t pix_cnt = logo->el_Width * logo->el_Height;
+    uint32_t x = 0;
+    uint8_t *data = logo->el_Data;
+    uint16_t *buff = (uint16_t *)((uintptr_t)framebuffer + pitch * start_y) + start_x;
+    while (pix_cnt--) {
+        buff[x++] = LE16(bcm2712_map_color(*data++));
+        if (x >= logo->el_Width) {
+            buff += pitch / 2u;
+            x = 0;
+        }
+    }
+}
+
+extern bool bcm2712_hdmi0_get_overlay_mode(uint32_t *w_out, uint32_t *h_out, uint32_t *refresh_out, bool *dvi_out);
+extern bool bcm2712_hdmi0_apply_mode(uint32_t w, uint32_t h, uint32_t refresh, bool dvi);
+
+static void bcm2712_display_logo(void) {
+    uint32_t ov_w = 0u, ov_h = 0u, ov_r = 60u;
+    bool ov_dvi = false;
+    bool use_overlay = bcm2712_hdmi0_get_overlay_mode(&ov_w, &ov_h, &ov_r, &ov_dvi);
+
+    struct Size sz = (use_overlay && ov_w && ov_h) ? (struct Size){ ov_w, ov_h } : get_display_size();
+    if (sz.width == 0 || sz.height == 0) {
+        kprintf("[BOOT] No HDMI display detected, skipping splash screen\n");
+        return;
+    }
+
+    of_node_t *e = dt_find_node("/emu68");
+    if (e) {
+        of_property_t *prop = dt_find_property(e, "logo-color");
+        if (prop && prop->op_value) {
+            g_logo_theme = (enum LogoTheme)(*(uint32_t *)prop->op_value);
+        }
+    }
+
+    /* Cap VPU boot-splash framebuffer to <= 1920x1080 (16bpp): requesting a
+     * larger framebuffer (e.g. 1920x1200 = 4.6 MiB) via VPU ALLOCATE_BUFFER
+     * can lock up the BCM2712 VPU firmware mailbox. The HVS scales cleanly. */
+    if (sz.width > 1920u || sz.height > 1080u) {
+        sz.width  = 1280u;
+        sz.height = 720u;
+    }
+
+    fb_width  = sz.width;
+    fb_height = sz.height;
+    init_display(sz, &framebuffer, &pitch);
+    if (!framebuffer || !pitch) {
+        if (use_overlay) {
+            (void)bcm2712_hdmi0_apply_mode(ov_w, ov_h, ov_r, ov_dvi);
+        }
+        return;
+    }
+
+    struct EmuLogo *emu68logo = bcm2712_rle_decode(logo_emu68, logo_emu68_len);
+    if (!emu68logo) {
+        if (use_overlay) {
+            (void)bcm2712_hdmi0_apply_mode(ov_w, ov_h, ov_r, ov_dvi);
+        }
+        return;
+    }
+
+    /* Clear entire screen to background color from top-left pixel of logo */
+    uint16_t bg = LE16(bcm2712_map_color(emu68logo->el_Data[0]));
+    for (uint32_t y = 0; y < sz.height; y++) {
+        uint16_t *row = (uint16_t *)((uintptr_t)framebuffer + y * pitch);
+        for (uint32_t x = 0; x < sz.width; x++) row[x] = bg;
+    }
+
+    uint32_t start_x = (sz.width  > emu68logo->el_Width)  ? (sz.width  - emu68logo->el_Width)  / 2u : 0u;
+    uint32_t start_y = (sz.height > emu68logo->el_Height) ? (sz.height - emu68logo->el_Height) / 2u : 0u;
+
+    g_text_y = (fb_height > 21u) ? (fb_height - 16u - 5u) / 16u : 0u;
+    uint32_t ver_len = (uint32_t)strlen(&VERSION_STRING[6]);
+#ifdef PISTORM
+    struct EmuLogo *pistormlogo = bcm2712_rle_decode(logo_pistorm, logo_pistorm_len);
+    if (pistormlogo && start_y > (pistormlogo->el_Height + 10u) / 2u) {
+        start_y -= (pistormlogo->el_Height + 10u) / 2u;
+    }
+    const char *board_prefix = "PiStorm32lite, ";
+    ver_len += (uint32_t)strlen(board_prefix);
+#endif
+    g_text_x = (fb_width > ver_len * 8u + 8u) ? (fb_width - ver_len * 8u - 1u) / 8u : 0u;
+
+    bcm2712_draw_logo(emu68logo, start_x, start_y);
+    if (e && dt_find_property(e, "enable-ppc")) {
+        struct EmuLogo *ppclogo = bcm2712_rle_decode(logo_ppc, logo_ppc_len);
+        if (ppclogo) {
+            bcm2712_draw_logo(ppclogo, start_x + emu68logo->el_Width, start_y + 49u);
+            tlsf_free(tlsf, ppclogo);
+        }
+    }
+    start_y += emu68logo->el_Height + 10u;
+    tlsf_free(tlsf, emu68logo);
+
+#ifdef PISTORM
+    if (pistormlogo) {
+        uint32_t px = (sz.width > pistormlogo->el_Width) ? (sz.width - pistormlogo->el_Width) / 2u : 0u;
+        if (start_y + pistormlogo->el_Height <= sz.height) {
+            bcm2712_draw_logo(pistormlogo, px, start_y);
+        }
+        tlsf_free(tlsf, pistormlogo);
+    }
+    for (const char *p = board_prefix; *p; p++) bcm2712_fb_putc(NULL, *p);
+#endif
+    for (const char *p = &VERSION_STRING[6]; *p; p++) bcm2712_fb_putc(NULL, *p);
+    g_text_x = 0;
+    g_text_y = 0;
+
+    if (g_rp1_pio_fw_failed) {
+        const uint16_t col_red   = LE16(0xF800u); /* Bright red */
+        const uint16_t col_dark  = LE16(0x1800u); /* Dark red/maroon panel */
+        const uint16_t col_white = LE16(0xFFFFu); /* White */
+        const uint16_t col_yel   = LE16(0xFFE0u); /* Yellow */
+
+        const uint32_t s_title = (fb_width >= 1280u) ? 5u : 3u;
+        const uint32_t s_sub   = (fb_width >= 1280u) ? 3u : 2u;
+        const uint32_t s_hint  = (fb_width >= 1280u) ? 2u : 1u;
+
+        const char *l1 = "!! PI 5 / CM5 EEPROM TOO OLD !!";
+        const char *l2 = "RP1 PIO FIRMWARE MISSING - CANNOT BOOT";
+        const char *l3 = "UPDATE BOOTLOADER EEPROM (>= 2025-01)";
+        const char *l4 = "RASPBERRY PI IMAGER -> MISC UTILITY IMAGES -> BOOTLOADER";
+
+        uint32_t pad_x = (fb_width >= 1280u) ? 40u : 16u;
+        uint32_t bx0 = pad_x;
+        uint32_t bx1 = (fb_width > pad_x) ? (fb_width - pad_x) : fb_width;
+        uint32_t by0 = (fb_height >= 720u) ? 24u : 10u;
+        uint32_t h1  = 8u * s_title + 24u;
+        uint32_t bh  = h1 + (8u * s_sub) + 2u * (8u * s_hint) + 72u;
+        if (by0 + bh > fb_height) bh = fb_height - by0;
+
+        /* Fill dark panel + thick bright red border + bright red header bar */
+        for (uint32_t y = by0; y < by0 + bh; y++) {
+            uint16_t *row = (uint16_t *)((uintptr_t)framebuffer + y * pitch);
+            int border_y = (y < by0 + 6u) || (y >= by0 + bh - 6u);
+            int header_y = (y >= by0 + 6u) && (y < by0 + 6u + h1);
+            for (uint32_t x = bx0; x < bx1; x++) {
+                int border_x = (x < bx0 + 6u) || (x >= bx1 - 6u);
+                if (border_y || border_x || header_y) row[x] = col_red;
+                else row[x] = col_dark;
+            }
+        }
+
+        /* Helper lambda-style macro to draw centered scaled Topaz8 string */
+        #define DRAW_CENTERED(STR, CY, SCALE, COL) do { \
+            const char *_s = (STR); \
+            uint32_t _len = (uint32_t)strlen(_s); \
+            uint32_t _w = _len * 8u * (SCALE); \
+            uint32_t _x0 = (fb_width > _w) ? (fb_width - _w) / 2u : 0u; \
+            for (uint32_t _i = 0; _i < _len; _i++) { \
+                uint8_t _c = (uint8_t)_s[_i]; \
+                if (_c < 32u || _c > 127u) continue; \
+                uint32_t _loc = (topaz8_charloc[_c - 32u] >> 16) >> 3; \
+                const uint8_t *_gd = &topaz8_chardata[_loc]; \
+                for (uint32_t _gy = 0; _gy < 8u; _gy++) { \
+                    uint8_t _bits = _gd[_gy * 192u]; \
+                    for (uint32_t _gx = 0; _gx < 8u; _gx++) { \
+                        if (!(_bits & (0x80u >> _gx))) continue; \
+                        uint32_t _px = _x0 + (_i * 8u + _gx) * (SCALE); \
+                        uint32_t _py = (CY) + _gy * (SCALE); \
+                        for (uint32_t _sy = 0; _sy < (SCALE) && (_py + _sy) < fb_height; _sy++) { \
+                            uint16_t *_r = (uint16_t *)((uintptr_t)framebuffer + (_py + _sy) * pitch); \
+                            for (uint32_t _sx = 0; _sx < (SCALE) && (_px + _sx) < fb_width; _sx++) { \
+                                _r[_px + _sx] = (COL); \
+                            } \
+                        } \
+                    } \
+                } \
+            } \
+        } while (0)
+
+        uint32_t cy = by0 + 18u;
+        DRAW_CENTERED(l1, cy, s_title, col_white);
+        cy = by0 + 6u + h1 + 16u;
+        DRAW_CENTERED(l2, cy, s_sub, col_red);
+        cy += 8u * s_sub + 16u;
+        DRAW_CENTERED(l3, cy, s_hint, col_yel);
+        cy += 8u * s_hint + 12u;
+        DRAW_CENTERED(l4, cy, s_hint, col_white);
+
+        #undef DRAW_CENTERED
+
+        dsb();
+        if (use_overlay) {
+            (void)bcm2712_hdmi0_apply_mode(ov_w, ov_h, ov_r, ov_dvi);
+        }
+        kprintf("[PI5] Halting on splash screen due to outdated Pi 5/CM5 bootloader EEPROM.\n");
+        for (;;) {
+            __asm__ volatile("wfe");
+        }
+    }
+    dsb();
+    if (use_overlay) {
+        (void)bcm2712_hdmi0_apply_mode(ov_w, ov_h, ov_r, ov_dvi);
+    }
+}
+
+/* =========================================================================
  * 2b. BCM2712 V3D 7.1.7 (VideoCore VII) Power-On & SMS Reset
  * ========================================================================= */
 void bcm2712_v3d_init(void) {
@@ -797,8 +697,8 @@ void bcm2712_v3d_init(void) {
 
     uint32_t cur_hz = bcm2712_vpu_get_clock_hz(0x00030002u, 5u);
 
-    /* 2. Ensure PM_GRAFX_2712 (0xf2100304) has PM_V3DRSTN (BIT(6)) deasserted */
-    const uintptr_t pm_grafx = 0xf2100304ULL;
+    /* 2. Ensure PM_GRAFX_2712 (0xf5200304 = VC7 win +0x1200304) has PM_V3DRSTN (BIT(6)) deasserted */
+    const uintptr_t pm_grafx = 0xf5200304ULL;
     uint32_t pm = rd32le(pm_grafx);
     if ((pm & (1u << 6)) == 0u) {
         wr32le(pm_grafx, 0x5a000000u | pm | (1u << 6));
@@ -835,24 +735,6 @@ void bcm2712_v3d_init(void) {
             cur_hz / 1000000u, max_hz / 1000000u, pm, rd32le(sms_ree), rd32le(sms_tee));
     kprintf("[V3D] HUB: UIFCFG=0x%08x ID0=0x%08x ID1=0x%08x ID2=0x%08x ID3=0x%08x MMU_DBG=0x%08x\n",
             uifcfg, hid0, hid1, hid2, hid3, mmudbg);
-}
-
-/* The GPU as it is after bcm2712_v3d_init(), whatever a job left it in: the SMS woken and reset as above (what
-   Linux's v3d_reset_sms() does). No mailbox call: the clock stays.
-   Limit: the reset line in PM_GRAFX is left alone. Pulsed without the bridge's handshake it stopped the machine
-   at the first register read (cm5gl22). */
-void bcm2712_v3d_reset(void) {
-    const uintptr_t sms_ree = 0xf2c0c800ULL, sms_tee = 0xf2c0cc00ULL;
-
-    wr32le(sms_tee, (1u << 29));
-    for (int i = 0; i < 10000 && (rd32le(sms_tee) & 0xFu) != 0u; i++) bcm2712_udelay(10);
-    wr32le(sms_ree, 0x4u);
-    for (int i = 0; i < 10000; i++) {
-        const uint32_t st = rd32le(sms_ree) & 0xFu;
-        if (st != 1u && st != 2u) break;
-        bcm2712_udelay(10);
-    }
-    dsb();
 }
 
 /* =========================================================================
@@ -1000,7 +882,14 @@ void bcm2712_rp1_fan_set_percent(uint32_t duty_pct) {
     wr32le(BCM2712_RP1_IO_BANK0_VA   + 0x8000u + 11u * 8u + 4u, 0x00u);
     wr32le(BCM2712_RP1_PADS_BANK0_VA + 0x4004u +  1u * 4u, 0x00000048u);
 
-    fan_rp1_update(BCM2712_RP1_PWM1_VA, duty_pct);
+    /* 3. Program RP1_PWM1 Channel 3 @ 24.06 kHz (range = 2078, 50% -> duty = 1039, inverted) */
+    const uint32_t range = 2078u;
+    const uint32_t duty  = (range * duty_pct + 50u) / 100u;
+    wr32le(BCM2712_RP1_PWM1_VA + 0x44u, (1u << 8) | (1u << 3) | 1u);
+    wr32le(BCM2712_RP1_PWM1_VA + 0x48u, range);
+    wr32le(BCM2712_RP1_PWM1_VA + 0x50u, duty);
+    uint32_t gctrl = rd32le(BCM2712_RP1_PWM1_VA + 0x00u);
+    wr32le(BCM2712_RP1_PWM1_VA + 0x00u, gctrl | (1u << 3) | (1u << 31));
     dmb();
 }
 
@@ -1273,6 +1162,7 @@ int bcm2712_rp1_pio_fw_init(void) {
     uint32_t ver_le[5] = {0};
     int ret = rp1_fw_mbox_raw(0x0001u, NULL, 0, ver_le, sizeof(ver_le));
     if (ret != (int)sizeof(ver_le)) {
+        g_rp1_pio_fw_failed = 1;
         kprintf("[RP1-FW] ERROR: GET_FIRMWARE_VERSION returned %d (Pi 5/CM5 pieeprom too old? Update bootloader EEPROM >= 2025-01!)\n", ret);
         return -1;
     }
@@ -1283,6 +1173,7 @@ int bcm2712_rp1_pio_fw_init(void) {
     uint32_t op_base  = LE32(feat.op_base_le);
     uint32_t op_count = LE32(feat.op_count_le);
     if (ret < (int)sizeof(feat) || op_base == 0u) {
+        g_rp1_pio_fw_failed = 1;
         kprintf("[RP1-FW] ERROR: GET_FEATURE('PIO ') returned %d (base=%u) - update Pi 5/CM5 pieeprom >= 2025-01!\n", ret, op_base);
         return -2;
     }
@@ -1529,6 +1420,12 @@ void platform_init(void) {
 
 void platform_post_init(void) {
     wr32le(BCM2712_TELEMETRY_VA + 0x04u, 2u);
+#if PPC_BOARD && PI5_DIAG_HDMI
+    /* The PPC board has its own screen on HDMI. Emu68's comes only to tell of a bootloader that is too old, for good. */
+    if (g_rp1_pio_fw_failed) screen.base = 0;
+    if (!screen.base)
+#endif
+    bcm2712_display_logo();
 #ifdef PISTORM
     uint16_t gw_sig = bcm2712_get_gateware_sig();
     kprintf("[PI5] Pulsing Amiga /RESET (%s)...\n",
@@ -1552,14 +1449,29 @@ void platform_post_init(void) {
     kprintf("[PI5] Amiga Bus Online: VPOSR=0x%04x (%s) LISAID=0x%04x Z2_AutoConfig=0x%02x/Prod=0x%02x\n",
             vposr, (vposr & 0x1000u) ? "NTSC" : "PAL", lisa_id, z2_type, z2_prod);
 
-    /* On A1200 reset the ROM overlay can span the whole 2 MiB.
-       Compare only. A RAM test needs an OS-owned allocation after boot. */
-    const uint32_t low0 = ps_read_32_int(0x080000u);
-    const uint32_t low1 = ps_read_32_int(0x080004u);
-    const uint32_t rom0 = ps_read_32_int(0xf80000u);
-    const uint32_t rom1 = ps_read_32_int(0xf80004u);
-    kprintf("[PI5] Reset map $080000=%08x/%08x $f80000=%08x/%08x match=%u (read-only)\n",
-            low0, low1, rom0, rom1, low0 == rom0 && low1 == rom1 && low0 != low1 ? 1u : 0u);
+    if (globals.blizzard_ppc) {
+        /* On A1200 reset the ROM overlay can span the whole 2 MiB.
+           Compare only. A RAM test needs an OS-owned allocation after boot. */
+        const uint32_t low0 = ps_read_32_int(0x080000u);
+        const uint32_t low1 = ps_read_32_int(0x080004u);
+        const uint32_t rom0 = ps_read_32_int(0xf80000u);
+        const uint32_t rom1 = ps_read_32_int(0xf80004u);
+        kprintf("[PI5] Reset map $080000=%08x/%08x $f80000=%08x/%08x match=%u (read-only)\n",
+                low0, low1, rom0, rom1, low0 == rom0 && low1 == rom1 && low0 != low1 ? 1u : 0u);
+    } else {
+    /* Non-destructive ChipRAM byte/word/long sanity check at $080000 (above OVL, saves & restores RAD:!) */
+    uint32_t save0 = ps_read_32_int(0x080000u);
+    uint32_t save1 = ps_read_32_int(0x080004u);
+    ps_write_32_int(0x080000u, 0x12345678u);
+    ps_write_8_int (0x080004u, 0xAAu);
+    ps_write_8_int (0x080005u, 0x55u);
+    ps_write_16_int(0x080006u, 0xCAFEu);
+    uint32_t r0 = ps_read_32_int(0x080000u);
+    uint32_t r1 = ps_read_32_int(0x080004u);
+    ps_write_32_int(0x080000u, save0);
+    ps_write_32_int(0x080004u, save1);
+    kprintf("[PI5] Chip-RAM Sanity: r0=0x%08x (exp 0x12345678) r1=0x%08x (exp 0xaa55cafe)\n", r0, r1);
+    }
 
     uint16_t bat_mon = (uint16_t)ps_read_16_int(0xdff1feu);
     if ((bat_mon & 0xFE00u) == 0xB400u) {

@@ -19,7 +19,6 @@
         'S'                     state: PC and SR of the 68k, number of bus accesses, address of the last one, the 16 last
                                 addresses in no particular order (20 x 4 bytes)
         'B'                     Blizzard PPC model: board registers, control words and context of the PPC (12 x 4 bytes)
-        'F'                     PPC fast-dispatch counters/samples (ppc_fast_indirect.h order), no PPC_PERF needed
         'G' step(1)             V3D experiment on housekeeper: 0=all, 1=ident, 2=mmu, 3=clear, 4=triangle, 5=depth/gouraud, 6=texture, 7=blend/formats, 8=benchmark; one status byte
         'O' action(1)           HDMI0 tone: 0=off, 1=on, 2=state, 3=takeover; 75 big-endian words, version 2
         'D'                     Blizzard PPC model: the PPC core prints its state on the console
@@ -30,7 +29,6 @@
 */
 
 #include "config.h"
-#include "ppc_fast_indirect.h"
 #include "ppc_diagnostics.h"
 #if PPC_BOARD
 #include "hdmi_audio.h"
@@ -321,18 +319,6 @@ static int request(uint8_t *f, uint32_t n)
                 for (int i = 0; i < 20; i++) { d[k++] = v[i] >> 24; d[k++] = v[i] >> 16; d[k++] = v[i] >> 8; d[k++] = v[i]; }
                 break;
             }
-#if PPC_FAST_INDIRECT_STATS
-            case 'F': {
-                for (unsigned i = 0; i < PPC_FI_WORDS; i++) {
-                    const uint32_t value = ppc_fast_indirect_stats[i];
-                    d[k++] = value >> 24;
-                    d[k++] = value >> 16;
-                    d[k++] = value >> 8;
-                    d[k++] = value;
-                }
-                break;
-            }
-#endif
 #if PPC_BOARD
             case 'J': {
                 uint32_t state[PAULA_STATE_WORDS] = {PAULA_STATE_VERSION, 255};

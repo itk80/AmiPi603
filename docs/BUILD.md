@@ -41,6 +41,27 @@ The release firmware reads the Cypress Wi-Fi files from the AP603WF1 container t
 
 Upstream CMake still uses its historical internal target names. The published firmware artifact is renamed AmiPi603. 
 
+## Updating Emu68
+
+`firmware/` is the source tree of Emu68 with the AmiPi603 changes. It has no Git history of Emu68, so merge in a clone of Emu68, where Git knows the common base, and copy the result back:
+
+```sh
+git clone https://github.com/michalsc/Emu68 emu68-merge && cd emu68-merge
+git checkout -b amipi603 v26.0                      # the base named in NOTICE
+git rm -rq . && cp -R <AmiPi603>/firmware/. . && git add -Af && git commit -m "AmiPi603"
+git merge <new Emu68 tag>                           # resolve, build, test, commit
+git archive HEAD | tar x -C <AmiPi603>/firmware     # into an emptied firmware/
+```
+
+Then name the new base in `NOTICE` and in the first line of the recipe above. To keep the next merge small, leave the files of Emu68 as they are where possible: put AmiPi603 code into its own files and call it from a short block under `#if PPC_SYSTEM_MODE`, `PPC_BRIDGE` or `PPC_BOARD`, or under `globals.blizzard_ppc`. Do not reformat or reorder upstream code.
+
+| Part | Files of Emu68 | AmiPi603 additions |
+|---|---|---|
+| PowerPC engine | `src/PPC_*.cpp`, `include/PPC.h`, `include/emu68/ppc/` | `PPC_MMU.cpp`, `PPC_Bridge.cpp`, and in `include/emu68/ppc/`: `system_*`, `decrementer.hpp`, `fault_search.hpp`, `flag_liveness.hpp`, `fprf.hpp`, `stream_loop.hpp` |
+| Raspberry Pi 5 | `src/bcm2712/start_bcm2712.c`, `support_bcm2712.c`, `bcm2712_*`, `src/pistorm/ps_bcm2712_*.c` | `src/bcm2712/ppc_*` (`ppc_support_screen.inc` and `ppc_support_monitor.inc` belong to `support_bcm2712.c`), `pi5_*`, `v71_*`, `v3d71.c` |
+| Pi 4 bus code | `src/pistorm/ps_protocol.c`, `src/raspi/` | hooks in these files |
+| Board and devices | - | `src/boards/`, `src/usb/` |
+
 ## Card Maker
 
 AmiPi603 Card Maker (`tools/mkcard/amipi603-card.py`) is built for each release, after the PAL and NTSC release folders exist, on a Mac with Python 3.12 and Tk (for example Homebrew `python-tk@3.12`) and Docker:
@@ -69,8 +90,17 @@ python3 -m pip install -r tools/mkcard/requirements.txt
 python3 -B tests/mkcard/test_mkcard.py
 ```
 
+The PowerPC engine has a test of its own on QEMU, to run after changes to it and after an update of Emu68. It is not part of `run-host.sh` because it builds two kernels first, which takes some minutes:
+
+```sh
+sh tests/ppc-qemu/run.sh                 # engine settings of the Pi 4 and the Pi 5 kernels
+SEEDS="5 6 7" sh tests/ppc-qemu/run.sh pi5
+```
+
+It runs 630 random instruction tests and programs per seed on the engine and on `qemu-ppc`, and privileged tests (exceptions, address translation, mode switches, decrementer, changed code) against `system.expected`. The kernels have neither PiStorm nor the Blizzard board: board events, the bus and the Pi 5 hardware need an Amiga. Two things are left out on purpose. The class of a denormalized single in FPSCR: qemu-ppc reports the one of the number as a double. And `fmadds` and its relatives where the double lies exactly between two singles: Emu68 rounds twice, and the last place can be off by one.
+
 Optional reference checks accept `MESA_SOURCE` pointing to the `src` directory of Mesa revision `5719eb72fdfa70add61954c51e066b7d3642c729`. Mesa sources are not bundled. `W3D_INTERFACE_TABLE` can supply an independent local interface table; its absence skips only those comparisons. `PAULA_BUS_BASELINE` can supply an older bus source for object comparison. Optional music fixtures belong under `tests/reference/mods`. Missing references produce explicit SKIP output, not passes. The approved inherited headers are present, so their firmware call-site compilation checks run again.
 
 ## Inherited inputs and hardware acceptance
 
-The AROS files, WarpOS header and PiStorm FPGA images are included byte for byte from Emu68 61a61f7. See NOTICE and [PROVENANCE.md](PROVENANCE.md). No Pi boot or Cypress payloads are added to the release artifact directory. Follow [FIRMWARE.md](FIRMWARE.md) for the network-boot container check before declaring the new loader hardware-validated.
+The AROS files, WarpOS header and PiStorm FPGA images are included byte for byte from Emu68 61a61f7 (tlsf.c from v26.0). See NOTICE and [PROVENANCE.md](PROVENANCE.md). No Pi boot or Cypress payloads are added to the release artifact directory. Follow [FIRMWARE.md](FIRMWARE.md) for the network-boot container check before declaring the new loader hardware-validated.

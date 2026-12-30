@@ -6,10 +6,10 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
-/* Reserved uncached PA 3e000000..3e1fffff: telemetry and PiStorm ring
+/* Reserved uncached PA 3d000000..3d1fffff: telemetry and PiStorm ring
  * below arena 0, SWD and fan before GEM, arena 1 above GEM. */
-#define PI5_USB0_PA 0x3e030000u
-#define PI5_USB1_PA 0x3e1b0000u
+#define PI5_USB0_PA 0x3d030000u
+#define PI5_USB1_PA 0x3d1b0000u
 #define PI5_USB_BYTES 0x50000u
 
 static inline uint64_t pi5_usb_dma_range(uintptr_t start, uintptr_t ptr, size_t n,

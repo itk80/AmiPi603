@@ -1,4 +1,13 @@
 /*
+    Copyright © 2025-2026 Claude Schwarz <claude.schwarz@gmail.com>
+    Copyright © Emu68 contributors, see AUTHORS
+
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+
+/*
  * bcm2712_rp1_hw.h - Big-Endian-Safe BCM2712 PCIe2 + RP1 + Fan + PIO0 + DW-AXI-DMAC Layer for Emu68
  *
  * NOTE: Emu68 runs AArch64 in Big-Endian data mode (`-mbig-endian`, `SCTLR_EL1.EE = 1`).
@@ -16,7 +25,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-/* Workers compiled without SIMD use only the RP1 constants and timer here. */
+/* AmiPi603: workers compiled without SIMD use only the RP1 constants and timer here. */
 #ifndef BCM2712_RP1_NO_SUPPORT
 #include "support.h"
 #endif
@@ -26,16 +35,17 @@
 #define BCM2712_UNCACHED_KVA_BASE       0xffffffb000000000ULL
 #define BCM2712_PA_TO_UNCACHED_KVA(pa)  (BCM2712_UNCACHED_KVA_BASE + (uint64_t)(pa))
 
-/* Uncached DRAM Window (`0x3E000000 .. 0x3E1FFFFF` via L1[192] `0xffffffb03E000000`,
- * inside the reserved 0x3E000000..0x41FFFFFF gap: clear of Emu68.img, initramfs kick.rom, VC4 VRAM, and Fast-RAM) */
-#define BCM2712_TELEMETRY_PHYS          0x3E000000ULL
+/* Uncached DRAM Window (`0x3D000000 .. 0x3D1FFFFF` via L1[192] `0xffffffb03D000000`,
+ * strictly below Pi 5 / CM5 VC firmware VC_MEM (`0x3DB00000..0x3FFFFFFF`) and above
+ * Block 0 / vc4-mem (`0x00000000..0x3CFFFFFF`) — zero overlap with VPU/HVS!) */
+#define BCM2712_TELEMETRY_PHYS          0x3D000000ULL
 #define BCM2712_TELEMETRY_VA            BCM2712_PA_TO_UNCACHED_KVA(BCM2712_TELEMETRY_PHYS)
-#define BCM2712_DMA_MIRROR_PHYS         0x3E010000ULL
+#define BCM2712_DMA_MIRROR_PHYS         0x3D010000ULL
 #define BCM2712_DMA_MIRROR_VA           BCM2712_PA_TO_UNCACHED_KVA(BCM2712_DMA_MIRROR_PHYS)
-#define BCM2712_SEC_MBOX_VA             BCM2712_PA_TO_UNCACHED_KVA(0x3E010010ULL) /* [0]=stop_flag, [1]=entry_pa */
-#define BCM2712_VPU_PROP_PHYS           0x3E01FC00ULL
+#define BCM2712_SEC_MBOX_VA             BCM2712_PA_TO_UNCACHED_KVA(0x3D010010ULL) /* [0]=stop_flag, [1]=entry_pa */
+#define BCM2712_VPU_PROP_PHYS           0x3D01FC00ULL
 #define BCM2712_VPU_PROP_VA             BCM2712_PA_TO_UNCACHED_KVA(BCM2712_VPU_PROP_PHYS)
-#define BCM2712_DMA_RX_RING_PHYS        0x3E020000ULL
+#define BCM2712_DMA_RX_RING_PHYS        0x3D020000ULL
 #define BCM2712_DMA_RX_RING_VA          BCM2712_PA_TO_UNCACHED_KVA(BCM2712_DMA_RX_RING_PHYS)
 #define BCM2712_DMA_RX_RING_WORDS       4096u
 

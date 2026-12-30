@@ -13,7 +13,6 @@
 #include "ppc/machine.h"
 #else
 #include "PPC.h"
-#include "ppc_fast_indirect.h"
 #include "A64.h"
 #endif
 #include "ppc_diagnostics.h"
@@ -41,6 +40,7 @@ extern "C" bool PPCMMUPhysAccess(uint32_t pa, int size, int write, uint64_t *val
 /* The board model (src/boards/blizzardppc.c) takes the place of the emulator: the words are in its own page */
 extern "C" uint32_t bppc_page[];
 extern "C" uint32_t BPPCBus(uint32_t addr, int size, int write, uint32_t value);
+extern "C" volatile uint8_t *ppc_board_event;
 #if PPC_V3D_PREPARE
 extern "C" void BPPCPrepareGraphics(void);
 #endif
@@ -61,11 +61,6 @@ static inline void put(int word, uint32_t value) { br[word] = LE32(value); }
 static struct { uint32_t start, size, host; } regions[BRIDGE_MAX_REGIONS];
 static uint32_t region_count;
 static uint32_t seen_event, seen_map, seen_reset, seen_dump;
-#if PPC_FAST_INDIRECT_ACTIVE
-// Translation-time addresses only. The generated dispatcher reads the live words.
-uintptr_t fastBridgePage() { return (uintptr_t)br; }
-uintptr_t fastBridgeSeenEvent() { return (uintptr_t)&seen_event; }
-#endif
 static struct PPCState *seen_ctx;            /* for diagnostics outside the main loop */
 
 #if !PPC_ENGINE_OWN
@@ -303,12 +298,6 @@ void PPCBridgeEvents(struct PPCState *ctx)
     do
     {
         seen_event = get(BR_EVENT_SEQ);
-#if PPC_BRIDGE_LOOP_POLL
-        // Cache exactly the acknowledged generation. A fresh read could lose a racing event.
-        // PPCBridgeInit leaves an event pending, so this runs before any translated block.
-        ctx->bridge_seen_raw = LE32(seen_event);
-        ctx->bridge_seq = &br[BR_EVENT_SEQ];
-#endif
 
         if (get(BR_MAP_SEQ) != seen_map)
         {
@@ -411,14 +400,6 @@ void PPCBridgeEvents(struct PPCState *ctx)
         if (get(BR_DUMP_SEQ) != seen_dump) {
             seen_dump = get(BR_DUMP_SEQ);
             dump(ctx, "State");
-#if PPC_FAST_INDIRECT_STATS
-            // Print on every state dump, independently of PPC_PERF and the verbose every-twelfth-dump block.
-            kprintf("[PPC] FI-STATS");
-            for (unsigned i = 0; i < PPC_FI_WORDS; i++) {
-                kprintf(" %u", ppc_fast_indirect_stats[i]);
-            }
-            kprintf("\n");
-#endif
             if (seen_dump % 12 == 0) {
                 extern uint32_t ppc_vector_counts[32];
                 kprintf("[PPC] exceptions so far: reset %d, DSI %d, ISI %d, ext %d, program %d, FP %d, dec %d, sc %d, ITLB %d, DTLB load %d, DTLB store %d\n",
@@ -492,9 +473,10 @@ void PPCBridgeInit([[maybe_unused]] struct PPCState *ctx)
 #endif
 
     seen_event = get(BR_EVENT_SEQ) - 1;
-#if PPC_BRIDGE_LOOP_POLL
-    ctx->bridge_seq = &br[BR_EVENT_SEQ];
-    ctx->bridge_seen_raw = LE32(seen_event);
+#if PPC_BOARD
+    /* The board raises INT.BOARD with each of its events. There is one to begin with */
+    ctx->INT.BOARD = 1;
+    __atomic_store_n(&ppc_board_event, &ctx->INT.BOARD, __ATOMIC_RELEASE);
 #endif
     seen_map = get(BR_MAP_SEQ) - 2;
     seen_reset = get(BR_RESET_SEQ) - 1;

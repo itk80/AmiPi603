@@ -13,16 +13,18 @@
 #include <stdint.h>
 #include "support.h"
 #include "mmu.h"
+#include "address_space.h"
 #include "ppc_diagnostics.h"
 
 #define GENET_PHYS      0xfd580000UL
 #define MAP_PHYS        0xfd400000UL            /* the 2MB block the controller is in... */
 /*
-    ...is mapped here: above the other peripherals and inside the range the address trees of the PPC keep for the
-    emulator (PPC_MMU.cpp, PIN_START..PIN_END). The guest sends from its own core, in a device handler which runs
-    on the real mode tree; an address outside that range faults there for good.
+    ...is mapped here: behind the 24MB of peripherals at 0xf2000000 and inside the range the address trees of the PPC
+    keep for the emulator (PPC_MMU.cpp, PIN_START..PIN_END). The guest sends from its own core, in a device handler
+    which runs on the real mode tree; an address outside that range faults there for good. platform_init() gives the
+    other peripherals their addresses from the top (address_space.c), GenetMap() reserves this one.
 */
-#define MAP_VIRT        0xfe000000UL
+#define MAP_VIRT        0xf3800000UL
 #define GENET           (MAP_VIRT + (GENET_PHYS - MAP_PHYS))
 
 enum {
@@ -114,6 +116,8 @@ void GenetMap(void)
 
     if (mapped)
         return;
+    if (addressSpaceAllocFixed(MAP_VIRT, 0x200000, "GENET") == AS_INVALID)
+        kprintf("[ETH] %08x is in use by another peripheral, the network will not work\n", (uint32_t)MAP_VIRT);
     mmu_map(MAP_PHYS, MAP_VIRT, 0x200000, MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
     get_board_mac(genet_mac);
     mapped = 1;

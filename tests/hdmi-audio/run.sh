@@ -46,12 +46,15 @@ printf '%s\n' 'PASS AArch64 big-endian firmware sources compiled, feature ON and
 # q19..q26 variables: skip only their declarations for Clang, like tests/v3d.
 python3 -B "$here/elf_check.py" "$build"
 if [ -r "$inc/nodes.h" ] && [ -r "$inc/lists.h" ]; then
+# ps_protocol.c includes the stealth FPGA image, which CMake turns into a header: a stand-in is enough to compile it.
+printf 'static const unsigned char firmware_ps32_stealth_bin_gz[] = {0};\nstatic const unsigned int firmware_ps32_stealth_bin_gz_len = 1;\n' \
+    > "$build/firmware_ps32_stealth.bin.gz.h"
 for feature in 0 1; do
     for source in raspi/rc raspi/support_rpi pistorm/ps_protocol; do
         clang --target=aarch64_be-none-elf -ffreestanding -fno-builtin -mno-outline-atomics \
             -std=gnu23 -O2 -Wall -Wextra -Werror -Wno-asm-operand-widths -Wno-unused-function \
             -D_REGLOCK_H -DPISTORM -DPISTORM_ANY_MODEL -DPPC_BOARD=1 -DPPC_HDMI_AUDIO="$feature" \
-            -I"$inc" -I"$src" -I"$root/firmware/src/pistorm" \
+            -I"$inc" -I"$src" -I"$root/firmware/src/pistorm" -I"$build" -I"$root/firmware/external/libdeflate" \
             -c "$root/firmware/src/$source.c" -o "$build/$(basename "$source")-$feature.o"
     done
 done

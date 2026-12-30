@@ -10,11 +10,15 @@ FORK = ROOT/'firmware'
 OUT = pathlib.Path(sys.argv[1])
 COMMON = ['clang','--target=aarch64_be-none-elf','-ffreestanding','-fno-builtin','-mno-outline-atomics',
           '-O2','-Wall','-Wextra','-Werror','-DPPC_BOARD=1','-DPPC_HDMI_AUDIO=1',
-          '-I'+str(FORK/'include'),'-I'+str(FORK/'src/raspi'),'-I'+str(FORK/'src/pistorm'),'-I'+str(FORK/'src/pistorm/../raspi')]
+          '-I'+str(FORK/'include'),'-I'+str(FORK/'src/raspi'),'-I'+str(FORK/'src/pistorm'),'-I'+str(FORK/'src/pistorm/../raspi'),'-I'+str(FORK/'external/libdeflate')]
 list_headers = all((FORK/'include'/name).is_file() for name in ('nodes.h','lists.h'))
 if not list_headers:
     print('SKIP RC/bus/RTG/V3D firmware call-site compile: inherited list headers withheld pending licence review')
 CALL = ['-std=gnu23','-Wno-asm-operand-widths','-Wno-unused-function','-D_REGLOCK_H','-DPISTORM','-DPISTORM_ANY_MODEL']
+# ps_protocol.c includes the stealth FPGA image, which CMake turns into a header: a stand-in is enough to compile it.
+(OUT/'firmware_ps32_stealth.bin.gz.h').write_text('static const unsigned char firmware_ps32_stealth_bin_gz[] = {0};\n'
+                                                   'static const unsigned int firmware_ps32_stealth_bin_gz_len = 1;\n')
+COMMON += ['-I'+str(OUT)]
 for feature in (0,1):
     for name in ('audio_perf','paula_model','paula_filter','paula_hdmi','hdmi_audio','hdmi_audio_signal','hdmi_audio_dma'):
         subprocess.run(COMMON+['-std=gnu11','-mgeneral-regs-only',f'-DPPC_PAULA_HDMI={feature}',

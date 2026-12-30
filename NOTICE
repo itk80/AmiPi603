@@ -6,7 +6,7 @@ Project: https://github.com/itk80/AmiPi603
 Emu68
   Author: Michal Schulz and contributors (firmware/AUTHORS).
   Source: https://github.com/michalsc/Emu68
-  Base commit: 61a61f7. Licence: MPL-2.0, full text in LICENSE.
+  Base: Emu68 v26.0 (3428f78e), first branched from 61a61f7. Licence: MPL-2.0, full text in LICENSE.
   Existing source notices and AUTHORS are retained verbatim, including the
   authors' public contact addresses.
   AmiPi603 additions and project tools/drivers/tests are MPL-2.0.
@@ -72,7 +72,8 @@ Provenance and distribution decisions
   device, explaining the shared SANA-II code, not the reverse direction.
 
   Inherited AROS files: AROS Public License 1.1. The utility/font/header
-  files come unchanged from Emu68 commit 61a61f7, with their original notices.
+  files come unchanged from Emu68 commit 61a61f7 (tlsf.c from v26.0), with their
+  original notices.
   The full licence is in licenses/AROS-APL-1.1.txt; authoritative source:
   https://aros.sourceforge.io/license.html
   File digests and byte-for-byte upstream comparisons are in docs/PROVENANCE.md.
@@ -83,6 +84,8 @@ Provenance and distribution decisions
   (firmware_ps32_bcm2712.bin.gz) and the Pi 5 SD driver for AmigaOS
   (brcm-emmc-bcm2712.device.h) match the Emu68 BCM2712 port by Claude Schwarz,
   commit e76fe62c. SHA-256 values are in docs/PROVENANCE.md.
+  The PiStorm32-lite stealth image (firmware_ps32_stealth.bin.gz) comes from
+  Emu68 v26.0, MIT: firmware/firmware/pistorm/firmware_ps32_stealth.LICENSE.txt.
   Source project: https://github.com/captain-amygdala/pistorm
 
   Raspberry Pi boot firmware and Cypress Wi-Fi firmware are NOT redistributed

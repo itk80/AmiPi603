@@ -265,10 +265,8 @@ static void writeResult(PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t result
 }
 
 /* frD = frA op frB, fmul takes frC in place of frB */
-static int arithmetic(PPCTranslatorContext *tc, Opcode opcode, uint32_t (*op)(uint8_t, uint8_t, uint8_t), bool mul, bool single, const char *name)
+static int arithmetic(PPCTranslatorContext *tc, Opcode opcode, uint32_t (*op)(uint8_t, uint8_t, uint8_t), bool mul, bool single)
 {
-    (void)name;
-
     /* Sanity check */
     if (opcode.illegal(mul ? 0x0000f800 : 0x000007c0)) return -1;
 
@@ -300,10 +298,8 @@ static int arithmetic(PPCTranslatorContext *tc, Opcode opcode, uint32_t (*op)(ui
 }
 
 /* frD = frA * frC + frB, or - frB. fnmadd and fnmsub negate the result, not the operands */
-static int multiplyAdd(PPCTranslatorContext *tc, Opcode opcode, bool subtract, bool negate, bool single, const char *name)
+static int multiplyAdd(PPCTranslatorContext *tc, Opcode opcode, bool subtract, bool negate, bool single)
 {
-    (void)name;
-
     uint8_t rd = opcode.u8(6, 10);
     uint8_t ra = opcode.u8(11, 15);
     uint8_t rb = opcode.u8(16, 20);
@@ -350,10 +346,8 @@ static int multiplyAdd(PPCTranslatorContext *tc, Opcode opcode, bool subtract, b
 }
 
 /* Instructions with frD and frB only, emit() writes frD */
-static int unary(PPCTranslatorContext *tc, Opcode opcode, uint32_t illegal, const char *name, void (*emit)(PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb))
+static int unary(PPCTranslatorContext *tc, Opcode opcode, uint32_t illegal, void (*emit)(PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb))
 {
-    (void)name;
-
     /* Sanity check */
     if (opcode.illegal(illegal)) return -1;
 
@@ -402,10 +396,8 @@ static void convertToInt(PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_r
 }
 
 /* mtfsb0 and mtfsb1 */
-static int setFPSCRBit(PPCTranslatorContext *tc, Opcode opcode, bool set, const char *name)
+static int setFPSCRBit(PPCTranslatorContext *tc, Opcode opcode, bool set)
 {
-    (void)name;
-
     /* Sanity check */
     if (opcode.illegal(0x001ff800)) return -1;
 
@@ -436,87 +428,87 @@ static int setFPSCRBit(PPCTranslatorContext *tc, Opcode opcode, bool set, const 
 
 int fsubx(PPCTranslatorContext *tc, Opcode opcode)
 {
-    return arithmetic(tc, opcode, fsubd, false, false, "fsub");
+    return arithmetic(tc, opcode, fsubd, false, false);
 }
 
 int faddx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, faddd, false, false, "fadd");
+    return arithmetic(tc, opcode, faddd, false, false);
 }
 
 int fmulx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, fmuld, true, false, "fmul");
+    return arithmetic(tc, opcode, fmuld, true, false);
 }
 
 int fdivx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, fdivd, false, false, "fdiv");
+    return arithmetic(tc, opcode, fdivd, false, false);
 }
 
 int faddsx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, faddd, false, true, "fadds");
+    return arithmetic(tc, opcode, faddd, false, true);
 }
 
 int fsubsx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, fsubd, false, true, "fsubs");
+    return arithmetic(tc, opcode, fsubd, false, true);
 }
 
 int fmulsx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, fmuld, true, true, "fmuls");
+    return arithmetic(tc, opcode, fmuld, true, true);
 }
 
 int fdivsx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, fdivd, false, true, "fdivs");
+    return arithmetic(tc, opcode, fdivd, false, true);
 }
 
 int fmadd(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return multiplyAdd(tc, opcode, false, false, false, "fmadd");
+    return multiplyAdd(tc, opcode, false, false, false);
 }
 
 int fmsubx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return multiplyAdd(tc, opcode, true, false, false, "fmsub");
+    return multiplyAdd(tc, opcode, true, false, false);
 }
 
 int fnmaddx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return multiplyAdd(tc, opcode, false, true, false, "fnmadd");
+    return multiplyAdd(tc, opcode, false, true, false);
 }
 
 int fnmsubx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return multiplyAdd(tc, opcode, true, true, false, "fnmsub");
+    return multiplyAdd(tc, opcode, true, true, false);
 }
 
 int fmaddsx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return multiplyAdd(tc, opcode, false, false, true, "fmadds");
+    return multiplyAdd(tc, opcode, false, false, true);
 }
 
 int fmsubsx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return multiplyAdd(tc, opcode, true, false, true, "fmsubs");
+    return multiplyAdd(tc, opcode, true, false, true);
 }
 
 int fnmaddsx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return multiplyAdd(tc, opcode, false, true, true, "fnmadds");
+    return multiplyAdd(tc, opcode, false, true, true);
 }
 
 int fnmsubsx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return multiplyAdd(tc, opcode, true, true, true, "fnmsubs");
+    return multiplyAdd(tc, opcode, true, true, true);
 }
 
 int fsqrtx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return unary(tc, opcode, 0x001f07c0, "fsqrt", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
+    return unary(tc, opcode, 0x001f07c0, [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
         tc->emit(fsqrtd(reg_rd, reg_rb));
         deferFPRF(tc, reg_rd, false);
     });
@@ -524,7 +516,7 @@ int fsqrtx(PPCTranslatorContext *tc, uint32_t opcode)
 
 int fsqrtsx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return unary(tc, opcode, 0x001f07c0, "fsqrts", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
+    return unary(tc, opcode, 0x001f07c0, [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
         tc->emit({
             fsqrtd(reg_rd, reg_rb),
             fcvtsd(reg_rd, reg_rd),
@@ -535,16 +527,19 @@ int fsqrtsx(PPCTranslatorContext *tc, uint32_t opcode)
 }
 
 /*
-    fres and frsqrte are estimates on the 603e (1/256 and 1/32 accurate); the exact value is within those bounds.
-    The estimate tables of the hardware are not reproduced, so the low bits differ from a real 603e.
+    PowerPC 750 returns estimates of fres and frsqrte with 12-bit precision. Software written for it makes less
+    Newton-Raphson steps than the 8-bit estimates of AArch64 would need, therefore the results have to be at least
+    that good.
 */
+
+/* frD = 1 / frB in single precision, calculated exactly since the refined estimate would not be much faster */
 int fresx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return unary(tc, opcode, 0x001f07c0, "fres", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
+    return unary(tc, opcode, 0x001f07c0, [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
         FPR one = FPR::allocate();
 
         tc->emit({
-            fmov_1(one),
+            fmov_f64(one, 0x70),                        // 1.0
             fdivd(reg_rd, one, reg_rb),
             fcvtsd(reg_rd, reg_rd),
             fcvtds(reg_rd, reg_rd)
@@ -553,15 +548,25 @@ int fresx(PPCTranslatorContext *tc, uint32_t opcode)
     });
 }
 
+/* frD = 1 / sqrt(frB), estimate with one Newton-Raphson step, precision of about 15 bits */
 int frsqrtex(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return unary(tc, opcode, 0x001f07c0, "frsqrte", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
-        FPR root = FPR::allocate();
+    return unary(tc, opcode, 0x001f07c0, [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
+        FPR estimate = FPR::allocate();
+        FPR step = FPR::allocate();
 
         tc->emit({
-            fsqrtd(root, reg_rb),
-            fmov_1(reg_rd),
-            fdivd(reg_rd, reg_rd, root)
+            frsqrted(estimate, reg_rb),
+            fmuld(step, estimate, estimate),
+            frsqrtsd(step, reg_rb, step),
+            fmuld(reg_rd, estimate, step),
+
+            /*
+                Square of the estimate overflows for the smallest denormals and the step gives -inf. Use the
+                estimate itself then. It is also right in the other cases found here, -0 (-inf) and NaN.
+            */
+            fcmpzd(reg_rd),
+            fcseld(reg_rd, estimate, reg_rd, A64_CC_LT)
         });
         deferFPRF(tc, reg_rd, false);
     });
@@ -569,14 +574,14 @@ int frsqrtex(PPCTranslatorContext *tc, uint32_t opcode)
 
 int fctiwx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return unary(tc, opcode, 0x001f0000, "fctiw", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
+    return unary(tc, opcode, 0x001f0000, [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
         convertToInt(tc, reg_rd, reg_rb, false);
     });
 }
 
 int fctiwzx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return unary(tc, opcode, 0x001f0000, "fctiwz", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
+    return unary(tc, opcode, 0x001f0000, [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
         convertToInt(tc, reg_rd, reg_rb, true);
     });
 }
@@ -605,21 +610,21 @@ int fmrx(PPCTranslatorContext *tc, uint32_t opcode)
 
 int fnegx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return unary(tc, opcode, 0x001f0000, "fneg", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
+    return unary(tc, opcode, 0x001f0000, [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
         tc->emit(fnegd(reg_rd, reg_rb));
     });
 }
 
 int fabsx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return unary(tc, opcode, 0x001f0000, "fabs", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
+    return unary(tc, opcode, 0x001f0000, [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
         tc->emit(fabsd(reg_rd, reg_rb));
     });
 }
 
 int fnabsx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return unary(tc, opcode, 0x001f0000, "fnabs", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
+    return unary(tc, opcode, 0x001f0000, [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
         tc->emit({
             fabsd(reg_rd, reg_rb),
             fnegd(reg_rd, reg_rd)
@@ -629,7 +634,7 @@ int fnabsx(PPCTranslatorContext *tc, uint32_t opcode)
 
 int frspx(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return unary(tc, opcode, 0x001f0000, "frsp", [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
+    return unary(tc, opcode, 0x001f0000, [](PPCTranslatorContext *tc, uint8_t reg_rd, uint8_t reg_rb) {
         tc->emit({
             fcvtsd(reg_rd, reg_rb),
             fcvtds(reg_rd, reg_rd)
@@ -848,12 +853,12 @@ int mcrfs(PPCTranslatorContext *tc, uint32_t opcode)
 
 int mtfsb0x(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return setFPSCRBit(tc, opcode, false, "mtfsb0");
+    return setFPSCRBit(tc, opcode, false);
 }
 
 int mtfsb1x(PPCTranslatorContext *tc, uint32_t opcode)
 {
-    return setFPSCRBit(tc, opcode, true, "mtfsb1");
+    return setFPSCRBit(tc, opcode, true);
 }
 
 } // Emu68::PPC::Emit

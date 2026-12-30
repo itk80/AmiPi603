@@ -21,7 +21,7 @@ _Static_assert(USB_UNITS == 256, "keep APUS unit limit");
 _Static_assert(sizeof(struct UsbHost) <= PI5_USB_BYTES, "RP1 xHCI arena");
 _Static_assert(BCM2712_DMA_RX_RING_PHYS + BCM2712_DMA_RX_RING_WORDS*4 <= PI5_USB0_PA,
                "PiStorm RX overlap");
-_Static_assert(PI5_USB0_PA+PI5_USB_BYTES <= 0x3e080000 && PI5_USB1_PA+PI5_USB_BYTES <= 0x3e200000,
+_Static_assert(PI5_USB0_PA+PI5_USB_BYTES <= 0x3d080000 && PI5_USB1_PA+PI5_USB_BYTES <= 0x3d200000,
                "SWD or uncached window overlap");
 
 extern void *PPCMMUHostAddress(uint32_t, int);

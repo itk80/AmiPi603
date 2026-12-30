@@ -46,6 +46,7 @@ class PPCTranslatorContext : public TranslatorContext {
     uint8_t reg_ctx;
     uint32_t gpr_tmp_pool;
     uint32_t fpr_tmp_pool;
+    bool tc_target_known;
 
     List<RegisterNode> free_pool;
     List<RegisterNode> gpr_lru;
@@ -99,7 +100,7 @@ class PPCTranslatorContext : public TranslatorContext {
     void purgeFlushStore();
 
 public:
-    PPCTranslatorContext() : TranslatorContext(), tc_pc_rel(0), reg_ctx(0xff) {
+    PPCTranslatorContext() : TranslatorContext(), tc_pc_rel(0), reg_ctx(0xff), tc_target_known(false) {
         for (int i=0; i < 64; i++) free_pool.addHead(&rn[i]);
     }
 
@@ -119,9 +120,6 @@ public:
     uint32_t* getPC() const { return tc_PPCCodePtr; }
     void setPC(uint32_t* pc) { tc_PPCCodePtr = pc; }
     void setPCStart(uint32_t* pc) { tc_PPCCodeStart = pc; }
-#if PPC_FAST_INDIRECT_ACTIVE && PPC_SHARE_CTR_EXIT
-    bool tc_StreamBranch = false;
-#endif
     void flushPC();
     void resetOffsetPC() { tc_pc_rel = 0; }
     bool tc_FPChecked = false;
@@ -131,14 +129,20 @@ public:
 #endif
     void emitException(uint16_t type, uint32_t srr1_bit = 0);
     void emitEnterException(uint8_t ctx, uint16_t type, uint32_t srr1_bit);
-    void emitLocalExit(uint32_t insn_fixup, bool deferDispatch = false);
-    void emitUnitExit();
     uint32_t tc_FaultTable = 0, tc_FaultCount = 0;
     void faultReset() { fault_row_count = fault_code_count = 0; fault_last_count = -1; fault_watch = false; }
     bool faultRoom() const { return fault_row_count < 1000 && fault_code_count < 3500; }
     void faultBegin();
     void faultEnd(uint32_t *start, uint32_t ppc_addr);
     void faultFinish();
+    bool emitLocalExit(uint32_t insn_fixup, uint32_t *target = nullptr);
+    void emitChainJump(uint32_t *target);
+    void emitIndirectJump();
+
+    /* The unit stops at PC which is known at the translation time, its end can be chained */
+    void emitStopAtKnownPC() { tc_target_known = true; emitStop(); }
+    bool isTargetKnown() const { return tc_target_known; }
+    void resetTargetKnown() { tc_target_known = false; }
     void storeDirtyGPRs();
     void storeDirtyFPRs();
     GPR tryCTX() const { return GPR(reg_ctx); }

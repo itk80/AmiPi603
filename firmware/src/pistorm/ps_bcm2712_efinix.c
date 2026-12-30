@@ -1,4 +1,13 @@
 /*
+    Copyright © 2025-2026 Claude Schwarz <claude.schwarz@gmail.com>
+    Copyright © Emu68 contributors, see AUTHORS
+
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+
+/*
  * bcm2712_efinix.c - Big-Endian-Safe RP1 Efinix Trion Bitstream Loader for Emu68 (`TARGET=bcm2712`)
  *
  * Implements:
@@ -112,7 +121,7 @@ uint8_t bcm2712_get_detected_model(void) {
     return g_detected_pistorm_model;
 }
 
-/* Diagnostic for the status line: 9 not called, 8 no bitstream, 1 skipped (GPIO22 held low), 0 flashed */
+/* AmiPi603, for the status line: 9 not called, 8 no bitstream, 1 skipped (GPIO22 held low), 0 flashed */
 uint32_t pi5_efinix_result = 9;
 
 int bcm2712_efinix_load_bitstream(const uint8_t *bitstream, uint32_t length_bytes) {

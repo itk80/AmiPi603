@@ -16,6 +16,24 @@ extern "C" {
 
 #include <stdint.h>
 
+/* Low attributes passed to mmu_map(). */
+#define MMU_NG          0x800
+#define MMU_ACCESS      0x400
+#define MMU_ISHARE      0x300
+#define MMU_OSHARE      0x200
+#define MMU_READ_ONLY   0x080
+#define MMU_ALLOW_EL0   0x040
+#define MMU_NS          0x020
+#define MMU_DIR         0x003   /* AmiPi603: its Pi 5 code uses these two */
+#define MMU_PAGE        0x001
+#define MMU_ATTR(x)     (((x) & 7) << 2)
+
+#define MMU_ATTR_CACHED         MMU_ATTR(1)
+#define MMU_ATTR_DEVICE         MMU_ATTR(0)
+#define MMU_ATTR_UNCACHED       MMU_ATTR(2)
+#define MMU_ATTR_WRITETHROUGH   MMU_ATTR(3)
+#define MMU_ATTR_DEVICE_GRE     MMU_ATTR(4)
+
 void mmu_init();
 void mmu_view_limit(uint64_t top);    /* the cached view of all memory ends where the memory does */
 uintptr_t mmu_virt2phys(uintptr_t addr);

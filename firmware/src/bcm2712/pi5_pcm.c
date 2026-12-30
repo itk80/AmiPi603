@@ -17,7 +17,7 @@ enum {
 };
 #ifndef PI5_PCM_TEST
 extern uintptr_t mmu_virt2phys(uintptr_t);
-#define PCM_VA 0xf2700000ULL
+#define PCM_VA 0xf4700000ULL    /* PA 0x107c700000 in the VC7 window */
 static int mapped(void)
 {
     return mmu_virt2phys(PCM_VA+CTL)==0x107c720010ULL &&

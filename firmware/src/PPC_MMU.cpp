@@ -47,7 +47,6 @@ extern "C" {
 }
 #else
 #include "PPC.h"
-#include "ppc_fast_indirect.h"
 #include "A64.h"
 #endif
 #include "support.h"
@@ -377,9 +376,6 @@ static void invalidateCode()
     rd_inc(RD_CODE);
 #endif
 
-#if PPC_FAST_INDIRECT_ACTIVE
-    invalidateFastMemos(GET_HOST_CTX(), PPC_FI_GEN_CODE);
-#endif
 #if PPC_PERF
     ppc_perf[7]++;
 #endif
@@ -389,7 +385,7 @@ static void invalidateCode()
 #if PPC_ENGINE_OWN
     ppc_flush_all();
 #else
-    __asm__ volatile("mov " EPOCH_ASM ", %w0"::"r"(GET_EPOCH() + 4));
+    nextUnits(GET_HOST_CTX());
     cache.invalidateAll();
 #endif
     unmapRange(ROOT_FETCH, 0, SZ_4G);
@@ -431,11 +427,6 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
     const bool fill=op==MMU_OP_TLBLD || op==MMU_OP_TLBLI;
     if (fill) rd_inc(RD_FILLS);
     RdTimer cost(op==MMU_OP_TLBIE ? 0 : fill ? 1 : 3);
-#endif
-#if PPC_FAST_INDIRECT_ACTIVE
-    if (op == MMU_OP_TLBIE || op == MMU_OP_TLBLI) {
-        invalidateFastMemos(ctx, PPC_FI_GEN_TLB);
-    }
 #endif
     const uint32_t arg = ctx->MMU_ARG;
     const uint32_t tlbClass = (arg >> 12) & 31;
@@ -505,6 +496,8 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
                 /* On wrap, the global epoch prevents an old generation from becoming current again. */
                 invalidateCode();
             }
+            /* Chained units do not look at the generation */
+            nextLinks(ctx);
 #endif
             break;
 
@@ -537,9 +530,12 @@ void PPCMMUOp(struct PPCState *ctx, uint8_t op)
                         ppc_drop_class(tlbClass);
 #else
                     if (instr && e->cmp &&
-                        (e->cmp != entry.cmp || e->epn != entry.epn || ((e->rpa ^ entry.rpa) & 3u)) &&
-                        ++ppc_itlb_generation[tlbClass] == 0)
-                        invalidateCode();
+                        (e->cmp != entry.cmp || e->epn != entry.epn || ((e->rpa ^ entry.rpa) & 3u)))
+                    {
+                        if (++ppc_itlb_generation[tlbClass] == 0)
+                            invalidateCode();
+                        nextLinks(ctx);
+                    }
 #endif
                     if (instr)
                         dropCodeEntry(ctx, e);
@@ -1195,7 +1191,7 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
         {
             const uint64_t e = frame[12];
             const PPCTranslationUnit *u = (PPCTranslationUnit *)((e & ~0x0000001000000000ULL) - sizeof(PPCTranslationUnit));
-            pi5_mmu.bus(a.pa, elr >= e && u->ptu_ARMEntryPoint == (void *)e ? u->ptu_PPCLow : 0, write);
+            pi5_mmu.bus(a.pa, elr >= e && u->ptu_HostEntryPoint == (void *)e ? u->ptu_PPCLow : 0, write);
         }
 #endif
         *far_p = a.pa;
@@ -1220,9 +1216,9 @@ extern "C" __attribute__((used)) int PPCDataAbortBody(uint64_t *frame, uint64_t 
     const PPCTranslationUnit *unit = (PPCTranslationUnit *)((entry & ~0x0000001000000000ULL) - sizeof(PPCTranslationUnit));     /* The code follows the structure */
     const uint32_t offset = (elr - entry) / 4;
 
-    if (elr >= entry && unit->ptu_ARMEntryPoint == (void *)entry)
+    if (elr >= entry && unit->ptu_HostEntryPoint == (void *)entry)
     {
-        const uint32_t *table = &unit->ptu_ARMCode[unit->ptu_FaultTable];
+        const uint32_t *table = &unit->ptu_HostCode[unit->ptu_FaultTable];
 
 #if PI5_MMU_PROFILE
         pi5_mmu.fault(unit->ptu_FaultCount);

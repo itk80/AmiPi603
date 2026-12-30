@@ -38,8 +38,8 @@ struct pool {
     uint8_t output[NTX][STRIDE];
 };
 #include "ppc_usb_layout.h"
-_Static_assert(sizeof(struct pool) <= PI5_USB1_PA - 0x3e100000u && sizeof(struct desc) == 16, "GEM DMA layout");
-#define POOL_PA 0x3e100000u
+_Static_assert(sizeof(struct pool) <= PI5_USB1_PA - 0x3d100000u && sizeof(struct desc) == 16, "GEM DMA layout");
+#define POOL_PA 0x3d100000u
 #define DMA(member) (BCM2712_RP1_AXI_HOST_DRAM_BASE + POOL_PA + offsetof(struct pool, member))
 #define pool_va ((struct pool *)BCM2712_PA_TO_UNCACHED_KVA(POOL_PA))
 #define get(reg) rd32le(GEM_BASE + (reg))

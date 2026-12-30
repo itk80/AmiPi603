@@ -148,13 +148,17 @@ struct SDIO *WiFiStart(void)
         return NULL;
     }
 #endif
+#ifdef BCM2712
+    base.w_SDIOBase = (APTR)0xf7100000UL;       /* SDIO2 in the Main-AXI window, see start_bcm2712.c */
+#else
     base.w_SDIOBase = (APTR)0xf2300000UL;
+#endif
     base.w_GPIOBase = (APTR)gpio;
 
 #ifdef BCM2712
-    /* The pins and WL_ON were set at boot (start.c). The controller is the one of the SD card: a fixed 200 MHz
+    /* The pins and WL_ON were set at boot (start_bcm2712.c). The controller is the one of the SD card: a fixed 200 MHz
        source, the card detect input forced for a soldered chip, the SD pin timing (sdhci-brcmstb.c of Linux). */
-    const uintptr_t cfg = 0xf2300400;
+    const uintptr_t cfg = 0xf7100400;
     (void)tmp;
     wr32le(cfg + 0x00, (rd32le(cfg + 0x00) & ~(1u << 30)) | (1u << 31));
     wr32le(cfg + 0x44, (rd32le(cfg + 0x44) & ~3u) | 2);

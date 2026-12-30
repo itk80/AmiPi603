@@ -43,11 +43,6 @@
 #define PPC_STREAM_UNROLL       0
 #endif
 
-/* Share only the fast dispatch tail of counted loop exits. */
-#ifndef PPC_SHARE_CTR_EXIT
-#define PPC_SHARE_CTR_EXIT      0
-#endif
-
 /* Set 1 to return the NaN PowerPC returns (first NaN operand, quiet), costs few instructions per FPU operation */
 #ifndef PPC_NAN_PROPAGATION
 #define PPC_NAN_PROPAGATION     0
@@ -148,10 +143,6 @@
 #if PPC_IRQ_TIMING && (!PPC_BOARD || !PPC_BRIDGE || !PPC_VIRTUAL_DEC)
 #error "PPC_IRQ_TIMING requires the board, bridge and virtual decrementer"
 #endif
-/* Let translated inner loops observe board events without leaving each iteration. */
-#ifndef PPC_BRIDGE_LOOP_POLL
-#define PPC_BRIDGE_LOOP_POLL    0
-#endif
 #ifndef PPC_V3D_PREPARE
 #define PPC_V3D_PREPARE         0
 #endif
@@ -163,18 +154,6 @@
 #endif
 #if PPC_IRQ_SPANS && !PPC_IRQ_TIMING
 #error "PPC_IRQ_SPANS requires IRQ timing"
-#endif
-#ifndef PPC_BRIDGE_INLINE
-#define PPC_BRIDGE_INLINE       0
-#endif
-#if PPC_BRIDGE_INLINE && (!PPC_BRIDGE || !PPC_BRIDGE_LOOP_POLL)
-#error "PPC_BRIDGE_INLINE requires bridge loop polling"
-#endif
-#ifndef PPC_BRIDGE_IDLE_EXIT
-#define PPC_BRIDGE_IDLE_EXIT    0       /* Dispatch loops without guest memory accesses */
-#endif
-#ifndef PPC_BRIDGE_WAIT_YIELD
-#define PPC_BRIDGE_WAIT_YIELD   0       /* Dispatch wait instead of sleeping on INT64 */
 #endif
 #ifndef PPC_BRIDGE_WATCH
 #define PPC_BRIDGE_WATCH        1       /* #22: test bench BR_WATCH checked on every memo hit and C turn; 0 drops it */
@@ -274,7 +253,7 @@
 #endif
 #endif
 /* Experiment, Pi 5 only: the emulator's own areas (page pool, both JITs, its image and heap) go to the end of the
-   first memory block of the Pi (below 0x3e000000) and the block of the board memory stays whole: up to 960MB fit. */
+   first memory block of the Pi (below 0x3d000000) and the block of the board memory stays whole: up to 960MB fit. */
 #ifndef BPPC_LOW_HOST
 #define BPPC_LOW_HOST           0
 #endif
@@ -364,20 +343,25 @@
 #endif
 #define USER_HOST               (USER_HOST_MB > 0)
 
+/*
+    The watch of the test bench has to see every unit, and the emulator behind the bench does not know INT64: units
+    return to the main loop there.
+*/
+#if !defined(EMU68_PPC_CHAINING) && PPC_BRIDGE && (PPC_BRIDGE_WATCH || !PPC_BOARD)
+#define EMU68_PPC_CHAINING      0
+#endif
+
+/* Set 0 to let every exit of PPC translation unit return to the main loop instead of chaining it with the next unit */
+#ifndef EMU68_PPC_CHAINING
+#define EMU68_PPC_CHAINING      1
+#endif
+
+/* Number of entries in the cache of PPC jump targets (blr, bctr), as power of two. 16 bytes per entry */
+#define EMU68_PPC_JUMP_CACHE_BITS   11
+
 #define EMU68_USE_LRU           1
 #define EMU68_LRU_WAY_COUNT     4
 #define EMU68_LRU_SET_COUNT     512
-
-// Experimental unit chaining; keep disabled until measured on hardware.
-#ifndef PPC_FAST_INDIRECT
-#define PPC_FAST_INDIRECT       0
-#endif
-// Diagnostic counters are independent of PPC_PERF and add overhead; disable for timing comparisons.
-#ifndef PPC_FAST_INDIRECT_STATS
-#define PPC_FAST_INDIRECT_STATS 0
-#endif
-// Preserve per-C-turn performance sampling and the non-system-mode exit contract.
-#define PPC_FAST_INDIRECT_ACTIVE (PPC_FAST_INDIRECT && PPC_SYSTEM_MODE && EMU68_USE_LRU && !PPC_PERF)
 
 #define EMU68_ARM_CACHE_SIZE    (4*1024*1024)
 #define EMU68_M68K_INSN_DEPTH   256
@@ -413,16 +397,17 @@
 #define VERSION_STRING_DATE ""
 #endif
 
-/* 2 MB pages of the emulator itself: image plus heap. The V3D backend keeps a 32 MB arena and a 4 MB page table on the heap. */
-#if PPC_BOARD /* both 3D backends: the software one needs depth, stencil and texture pools as well */
+#if PPC_BOARD /* AmiPi603: the 3D backends need depth, stencil and texture pools */
 #define KERNEL_SYS_PAGES        40
 #else
-#define KERNEL_SYS_PAGES        16
+#define KERNEL_SYS_PAGES        24
 #endif
 #define KERNEL_JIT_PAGES        32
 #define KERNEL_RSRVD_PAGES      (KERNEL_SYS_PAGES)
 
 #define EMU68_LOG_FETCHES       0
 #define EMU68_LOG_USES          0
+
+#define EMU68_HOUSEKEEPER_STATS 0
 
 #endif /* _CONFIG_H */

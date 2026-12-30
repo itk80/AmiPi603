@@ -1,4 +1,13 @@
 /*
+    Copyright © 2025-2026 Claude Schwarz <claude.schwarz@gmail.com>
+    Copyright © Emu68 contributors, see AUTHORS
+
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+
+/*
  * bcm2712_protocol.c - Raspberry Pi 5 / CM5 (BCM2712 + RP1) Split-Bus Protocol Driver for Emu68
  *
  * Target Hardware:
@@ -24,27 +33,34 @@
 #include "cache.h"
 #include "config.h"
 #include "globals.h"
-#if PI5_PCM
-#include "pi5_pcm.h"
-#include "pi5_paula.h"
-#endif
 #include "mmu.h"
 #include "ps_protocol.h"
 #include "bcm2712_fan.h"
 #include "bcm2712_rp1.h"
-#include "fan_rp1.h"
 #include "support.h"
+#include "fan_rp1.h"
 #include "../usb/amiga_input.h"
-/* USB keyboard and mouse shown as the Amiga's own (src/usb/amiga_input.h). Reads are altered only after a
+/* AmiPi603: USB keyboard and mouse shown as the Amiga's own (src/usb/amiga_input.h). Reads are altered only after a
    USB device has spoken; writes are followed from power on for the interrupt masks. */
 struct AmigaInput amiga_input;
+#if PI5_PCM
+#include "pi5_pcm.h"
+#include "pi5_paula.h"
+#endif
 #if PPC_BOARD
 #include "ppc_bus_guard.h"
 #include "ppc_diagnostics.h"
 extern void BPPCSetIPL(int level);
 extern void pi5_fault_poll(void);
+extern void pi5_monitor_service(void);
 #else
 #define PI5_GUARD() ((void)0)
+#endif
+#if PI5_PAULA
+#define PAULA_OBSERVE(addr, data, bytes) pi5PaulaObserve((addr), (data), (bytes))
+#else
+#define PAULA_OBSERVE(addr, data, bytes) ((void)0)
+#define pi5PaulaReset() ((void)0)
 #endif
 
 extern struct M68KState *__m68k_state;
@@ -52,7 +68,6 @@ extern const void *__boards_start;
 extern struct ExpansionBoard **board;
 extern int board_idx;
 extern uint32_t overlay;
-extern uint32_t EPOCH;
 extern void bcm2712_reset_int_shadow(void);
 
 volatile int housekeeper_enabled = 0;
@@ -269,7 +284,7 @@ static inline void split_ensure_tx_room(uint32_t cmds_needed) {
 static uint32_t         g_rx_timeout_cnt = 0u;
 static uint32_t         g_gateware_first = 0xffffffffu;   /* signature and status at the first handshake */
 
-/* Diagnostic for the status line: bitstream load result, first handshake word, bus timeouts so far */
+/* For the status line: bitstream load result, first handshake word, bus timeouts so far */
 void PI5BusDiag(uint32_t *out)
 {
     extern uint32_t pi5_efinix_result;
@@ -570,9 +585,7 @@ static inline void split_hw_write(uint32_t addr24, uint32_t data, uint32_t size)
     wr32le(PIO0_TXF0_VA, make_single_wr_cmd(addr24, size));
     wr32le(PIO0_TXF0_VA, data);
     g_posted_cmds += 1u;
-#if PI5_PAULA
-    pi5PaulaObserve(addr24,data,size+1u);
-#endif
+    PAULA_OBSERVE(addr24, data, size + 1u);
     amigaInputWrite(&amiga_input, addr24, size + 1u, data);
 
     /* For CIA ($BFxxxx), Custom ($DFxxxx), and AutoConfig ($E8xxxx) writes, serialize completion */
@@ -600,10 +613,8 @@ static inline void split_hw_write64_burst(uint32_t addr24, uint64_t data) {
     wr32le(PIO0_TXF0_VA, (uint32_t)(data >> 32));
     wr32le(PIO0_TXF0_VA, (uint32_t)data);
     g_posted_cmds += 2u;
-#if PI5_PAULA
-    pi5PaulaObserve(addr24,data>>32,4);
-    pi5PaulaObserve(addr24+4u,data,4);
-#endif
+    PAULA_OBSERVE(addr24, data >> 32, 4);
+    PAULA_OBSERVE(addr24 + 4u, data, 4);
 }
 
 static inline void split_hw_write128_burst(uint32_t addr24, uint128_t data) {
@@ -616,12 +627,10 @@ static inline void split_hw_write128_burst(uint32_t addr24, uint128_t data) {
     wr32le(PIO0_TXF0_VA, (uint32_t)(data.lo >> 32));
     wr32le(PIO0_TXF0_VA, (uint32_t)data.lo);
     g_posted_cmds += 4u;
-#if PI5_PAULA
-    pi5PaulaObserve(addr24,data.hi>>32,4);
-    pi5PaulaObserve(addr24+4u,data.hi,4);
-    pi5PaulaObserve(addr24+8u,data.lo>>32,4);
-    pi5PaulaObserve(addr24+12u,data.lo,4);
-#endif
+    PAULA_OBSERVE(addr24, data.hi >> 32, 4);
+    PAULA_OBSERVE(addr24 + 4u, data.hi, 4);
+    PAULA_OBSERVE(addr24 + 8u, data.lo >> 32, 4);
+    PAULA_OBSERVE(addr24 + 12u, data.lo, 4);
 }
 
 /* =========================================================================
@@ -1174,7 +1183,7 @@ void ps_reset_state_machine(void) {
 #endif
     uint32_t vs = split_query_version_status();
     g_gateware_sig = (uint16_t)(vs >> 16);
-    g_gateware_first = vs;
+    if (g_gateware_first == 0xffffffffu) g_gateware_first = vs;
     kprintf("[BCM2712] Gateware Handshake: sig=0x%04x ('%c%c') stat=0x%04x (FW_TYPE=%u pf=%u is_bm=%u)\n",
             (unsigned)(vs >> 16), (char)((vs >> 24) & 0x7Fu), (char)((vs >> 16) & 0x7Fu),
             (unsigned)(vs & 0xFFFFu), (unsigned)((vs >> 13) & 7u),
@@ -1194,13 +1203,44 @@ static void bcm2712_restore_overlay_state(void) {
     }
 }
 
+static void bcm2712_wifi_wl_on(bool high) {
+    /* Power-cycle CYW43455 WiFi chip via BCM2712 GIO bank 0 bit 28 (WL_ON)
+     * during Amiga /RESET so wifipi.device finds a clean SDIO card after
+     * Ctrl+LAmiga+RAmiga or ColdReboot() instead of a running 4-bit HS chip. */
+    const uintptr_t gio_va = BCM2712_PA_TO_KVA(0x107d508500ULL);
+    uint32_t iodir = rd32le(gio_va + 0x08u);
+    wr32le(gio_va + 0x08u, iodir & ~(1u << 28));
+    uint32_t gdata = rd32le(gio_va + 0x04u);
+    if (high) {
+        wr32le(gio_va + 0x04u, gdata | (1u << 28));
+    } else {
+        wr32le(gio_va + 0x04u, gdata & ~(1u << 28));
+    }
+    dsb();
+}
+
+static void bcm2712_mask_all_gic_spis(void) {
+    /* Mask & clear all peripheral GIC-400 SPIs (INTID >= 32: NVMe/RP1ETH/xHCI/DWC2/SDIO2)
+     * so stale device IRQs from the previous AmigaOS session cannot storm Kickstart on reboot. */
+    const uintptr_t gicd_va = BCM2712_PA_TO_KVA(0x107fff9000ULL);
+    uint32_t it_lines = rd32le(gicd_va + 0x004u) & 0x1fu;
+    if (it_lines > 15u) it_lines = 15u;
+    for (uint32_t n = 1u; n <= it_lines; n++) {
+        wr32le(gicd_va + 0x180u + n * 4u, 0xffffffffu); /* GICD_ICENABLER(n) */
+        wr32le(gicd_va + 0x280u + n * 4u, 0xffffffffu); /* GICD_ICPENDR(n)   */
+    }
+    dsb();
+}
+
+extern void PPC_PauseForReset(void);
+extern void PPC_ResumeAfterReset(void);
+
 void ps_pulse_reset(void) {
-#if PI5_PAULA
     pi5PaulaReset();
-#endif
     amigaInputReset(&amiga_input);
     PI5_GUARD();
     g_ignore_kbreset = 1;
+    PPC_PauseForReset();
     if (g_posted_cmds > 0u) {
         (void)split_wait_bus_idle_rio();
     }
@@ -1208,16 +1248,21 @@ void ps_pulse_reset(void) {
     g_any_blit_busy = 0u;
     invalidate_chip_rbuf();
 
+    bcm2712_mask_all_gic_spis();
+
     /* On fast CM5/Pi 5 cold power-on, wait for Amiga's power-on /RESET RC circuit (GPIO26) to settle */
     for (int i = 0; i < 60 && ((rd32le(RIO_SYNC_IN_VA) & SPLIT_MASK_KBRESET_N) == 0u); i++) {
         bcm2712_udelay(10000);
     }
 
     kprintf("[BCM2712] Asserting Amiga /RESET...\n");
+    /* AmiPi603: with the PPC board the firmware itself drives this radio, it keeps its state */
+    if (!globals.blizzard_ppc) bcm2712_wifi_wl_on(false);
     split_pace_txf0(1u);
     wr32le(PIO0_TXF0_VA, make_ctrl_cmd(true, PI_CTRL_DRIVE_RESET));
     (void)split_wait_bus_idle_rio();
-    bcm2712_udelay(100000); /* 100 ms /RESET hold for clean cold-boot Gayle/Alice/CIA init */
+    bcm2712_udelay(100000); /* 100 ms /RESET hold for clean cold-boot Gayle/Alice/CIA + CYW43455 reset */
+    if (!globals.blizzard_ppc) bcm2712_wifi_wl_on(true);
     split_pace_txf0(2u);
     wr32le(PIO0_TXF0_VA, make_ctrl_cmd(false, PI_CTRL_DRIVE_RESET));
     wr32le(PIO0_TXF0_VA, make_ctrl_cmd(true,  PI_CTRL_REQ_BM | PI_CTRL_INC_EXEC_SLOT | PI_CTRL_EN_PREFETCH));
@@ -1227,8 +1272,27 @@ void ps_pulse_reset(void) {
     }
     bcm2712_udelay(150000); /* 150 ms post-reset settle */
 
+    /* Freshly resync Split-Bus PIO0 + DMAC CH2 RX ring & FPGA state machine after /RESET pulse */
+    split_resync_link();
+    ps_reset_state_machine();
     bcm2712_restore_overlay_state();
+
+    /* If invoked at runtime (M68k RESET / Exec ColdReboot), flush JIT cache and clear stale ARM IRQs */
+    /* AmiPi603: the PPC board restarts the 68k itself (BPPCHold68k()) and may have a request of its own in INT64 */
+    if (__m68k_state && !globals.blizzard_ppc) {
+        cache_invalidate_all(ICACHE);
+        __m68k_state->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(__m68k_state->JIT_EPOCH);
+        clear_entire_dcache();
+        __asm__ volatile("ic ialluis\n\tdsb sy\n\tisb" ::: "memory");
+
+        __m68k_state->INT64 = 0ULL;
+        uint32_t rio_now = rd32le(RIO_SYNC_IN_VA);
+        wr32le(BCM2712_DMA_MIRROR_VA, rio_now);
+        __m68k_state->INTF.IPL = rio_now & 7u;
+    }
+
     g_ignore_kbreset = 0;
+    PPC_ResumeAfterReset();
     kprintf("[BCM2712] Amiga /RESET released (overlay=1, prefetch=1)\n");
 }
 
@@ -1238,6 +1302,7 @@ void ps_send_reset(void) {
 
 void bcm2712_handle_kbreset(struct M68KState *ctx) {
     g_ignore_kbreset = 1;
+    PPC_PauseForReset();
     if (g_posted_cmds > 0u) {
         (void)split_wait_bus_idle_rio();
     }
@@ -1245,18 +1310,23 @@ void bcm2712_handle_kbreset(struct M68KState *ctx) {
     g_any_blit_busy = 0u;
     invalidate_chip_rbuf();
 
+    bcm2712_mask_all_gic_spis();
+
     kprintf("[BCM2712] Keyboard/USB Affengriff RESET asserted (GPIO26=0) -- holding Amiga in reset...\n");
+    bcm2712_wifi_wl_on(false);
     split_pace_txf0(1u);
     wr32le(PIO0_TXF0_VA, make_ctrl_cmd(true, PI_CTRL_DRIVE_RESET));
     (void)split_wait_bus_idle_rio();
 
-    /* Hold Amiga in reset while Ctrl+LAmiga+RAmiga remains held (max 15s safety ceiling) */
-    const uint64_t max_hold_ticks = bcm2712_cntfrq() * 15ULL;
+    /* Hold Amiga in reset for at least 100 ms AND while Ctrl+LAmiga+RAmiga remains held (max 15s) */
+    const uint64_t freq = bcm2712_cntfrq();
+    const uint64_t min_hold_ticks = freq / 10ULL;   /* 100 ms minimum for Gayle/CIA/IDE reset */
+    const uint64_t max_hold_ticks = freq * 15ULL;
     const uint64_t t0 = bcm2712_cntpct();
     uint32_t release_cnt = 0u;
     while ((bcm2712_cntpct() - t0) < max_hold_ticks) {
         uint32_t rio = rd32le(RIO_SYNC_IN_VA);
-        if (rio & SPLIT_MASK_KBRESET_N) {
+        if ((rio & SPLIT_MASK_KBRESET_N) && ((bcm2712_cntpct() - t0) >= min_hold_ticks)) {
             if (++release_cnt >= 32u) break;
         } else {
             release_cnt = 0u;
@@ -1265,17 +1335,26 @@ void bcm2712_handle_kbreset(struct M68KState *ctx) {
     }
 
     bcm2712_udelay(5000);
+    bcm2712_wifi_wl_on(true);
     split_pace_txf0(2u);
     wr32le(PIO0_TXF0_VA, make_ctrl_cmd(false, PI_CTRL_DRIVE_RESET));
     wr32le(PIO0_TXF0_VA, make_ctrl_cmd(true,  PI_CTRL_REQ_BM | PI_CTRL_INC_EXEC_SLOT | PI_CTRL_EN_PREFETCH));
     (void)split_wait_bus_idle_rio();
-    bcm2712_udelay(80000);
 
+    /* Wait for /KBRESET RC line to settle HIGH + 150 ms post-reset settle (matching cold boot) */
+    for (int i = 0; i < 50 && ((rd32le(RIO_SYNC_IN_VA) & SPLIT_MASK_KBRESET_N) == 0u); i++) {
+        bcm2712_udelay(10000);
+    }
+    bcm2712_udelay(150000);
+
+    /* Freshly resync Split-Bus PIO0 + DMAC CH2 RX ring & FPGA state machine after /RESET pulse */
+    split_resync_link();
+    ps_reset_state_machine();
     bcm2712_restore_overlay_state();
 
     /* Flush M68k JIT translation cache cleanly without reallocating TLSF pools */
     cache_invalidate_all(ICACHE);
-    EPOCH++;
+    ctx->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(ctx->JIT_EPOCH);
     clear_entire_dcache();
     __asm__ volatile("ic ialluis\n\tdsb sy\n\tisb" ::: "memory");
 
@@ -1296,14 +1375,16 @@ void bcm2712_handle_kbreset(struct M68KState *ctx) {
     uintptr_t zero_addr = 0u;
     __asm__ volatile("" : "+r"(zero_addr));
     const volatile uint32_t *rst_vec = (const volatile uint32_t *)zero_addr;
-    ctx->ISP.u32 = BE32(rst_vec[0]);
-    ctx->PC      = BE32(rst_vec[1]);
+    ctx->ISP.u32  = BE32(rst_vec[0]);
+    ctx->A[7].u32 = ctx->ISP.u32;
+    ctx->PC       = BE32(rst_vec[1]);
 
     uint32_t rio_now = rd32le(RIO_SYNC_IN_VA);
     wr32le(BCM2712_DMA_MIRROR_VA, rio_now);
     ctx->INTF.IPL = rio_now & 7u;
 
     g_ignore_kbreset = 0;
+    PPC_ResumeAfterReset();
     kprintf("[BCM2712] Keyboard RESET complete -> ISP=0x%08x PC=0x%08x\n", ctx->ISP.u32, ctx->PC);
 }
 
@@ -1354,7 +1435,7 @@ int32_t bcm2712_temp_mc(void) {
 
 static uint32_t bcm2712_fan_read_temp_mc(void) {
     int32_t mc = bcm2712_temp_mc();
-    if (mc == INT32_MIN) return 72000u;
+    if (mc == INT32_MIN) return 72000u; /* AmiPi603: full speed if the sensor is not valid */
     return mc > 0 ? (uint32_t)mc : 0u;
 }
 
@@ -1396,7 +1477,7 @@ static void bcm2712_fan_tick(void) {
         }
     }
 
-    /* Full drive during spin-up or loss of tach pulses in automatic mode.
+    /* AmiPi603: full drive during spin-up or loss of tach pulses in automatic mode.
      * Keep spin-up out of the thermal hysteresis history. */
     if (mode == BCM2712_FAN_MODE_AUTO && c->min_pct && (!c->ticks || fan_missing)) {
         bcm2712_fan_apply_pwm(100u);
@@ -1412,7 +1493,7 @@ static void bcm2712_fan_tick(void) {
 
 void bcm2712_fan_init(uint32_t min_pct) {
     volatile bcm2712_fan_ctrl_t *c = (volatile bcm2712_fan_ctrl_t *)(uintptr_t)BCM2712_FAN_CTRL_VA;
-    const uint32_t rng = FAN_RANGE;
+    const uint32_t rng = FAN_RANGE;     /* AmiPi603: fan_rp1_update() sets it with every change */
     g_fan_cur_pct   = 0xffffffffu;
 
     if (min_pct > 100u) min_pct = 100u;
@@ -1428,10 +1509,10 @@ void bcm2712_fan_init(uint32_t min_pct) {
     c->t_min_mc    = 45000u;
     c->t_max_mc    = 72000u;
     c->hyst_mc     = 2000u;
-    c->manual_pct  = 50u;
-    c->reserved[0] = 0u;
-    c->reserved[1] = 0u;
-    c->reserved[2] = 0u;
+    c->manual_pct     = 50u;
+    c->arm_mhz        = 0u;
+    c->throttle_state = BCM2712_THROTTLE_NONE;
+    c->led_test_mode  = 0u;
 
     g_fan_ready = 1;
     bcm2712_fan_tick();
@@ -1440,15 +1521,65 @@ void bcm2712_fan_init(uint32_t min_pct) {
             c->pwm_pct, c->min_pct, rng);
 }
 
+/* BCM2712 GIO_AON ACT LED (AON GPIO 9, active-high: 1=ON, 0=OFF) */
+#define BCM2712_GIO_AON_DATA_LO_VA  BCM2712_PA_TO_KVA(0x107d517c04ULL)
+#define BCM2712_ACT_LED_BIT         (1u << 9)
+
+static inline void bcm2712_act_led_set(bool on) {
+    uint32_t v = rd32le(BCM2712_GIO_AON_DATA_LO_VA);
+    if (on)
+        v |= BCM2712_ACT_LED_BIT;
+    else
+        v &= ~BCM2712_ACT_LED_BIT;
+    wr32le(BCM2712_GIO_AON_DATA_LO_VA, v);
+}
+
+static uint32_t bcm2712_measure_arm_mhz(uint64_t cntfrq) {
+    uint64_t t0, t1, c0, c1;
+    uint64_t target = cntfrq / 25000ULL; /* ~40 us sample window */
+    if (target < 100ULL) target = 100ULL;
+    __asm__ volatile("isb\n\tmrs %0, cntpct_el0\n\tmrs %1, pmccntr_el0" : "=r"(t0), "=r"(c0));
+    do {
+        __asm__ volatile("mrs %0, cntpct_el0" : "=r"(t1));
+    } while ((t1 - t0) < target);
+    __asm__ volatile("mrs %0, pmccntr_el0" : "=r"(c1));
+    uint64_t dt = t1 - t0;
+    uint64_t dc = c1 - c0;
+    if (dt == 0ULL) return 0u;
+    return (uint32_t)((dc * (cntfrq / 1000000ULL)) / dt);
+}
+
 void ps_housekeeper(void) {
     uint64_t freq = bcm2712_cntfrq();
-    uint64_t fan_period = freq * 2ULL; /* 2.0 seconds */
+    uint64_t fan_period = freq * 2ULL;      /* 2.0 seconds */
+    uint64_t throt_period = freq / 2ULL;    /* 500 ms zero-mailbox throttle check */
+    uint64_t led_period = freq / 20ULL;     /* 50 ms LED pattern tick */
     uint64_t last_fan_tick = bcm2712_cntpct();
+    uint64_t last_throt_tick = last_fan_tick;
+    uint64_t last_led_tick = last_fan_tick;
     uint64_t last_tach = last_fan_tick, tach_period = freq / 2000u;
     /* Leave the shared PCIe path alone during the 68k bootstrap. */
     unsigned tach_wait = 10;
-    kprintf("[HKEEP] Pi 5 Gentle WFE IPL+KBRESET+FAN Housekeeper active on CPU 2 (CNTFRQ=%u kHz)\n",
-            (uint32_t)(freq / 1000ULL));
+
+    /* Ensure PMU cycle counter (PMCCNTR_EL0) is enabled on CPU 2 for zero-mailbox clock measurement */
+    {
+        uint64_t pmcr;
+        __asm__ volatile("mrs %0, PMCR_EL0" : "=r"(pmcr));
+        __asm__ volatile("msr PMCR_EL0, %0" :: "r"(pmcr | 1ULL));
+        __asm__ volatile("msr PMCNTENSET_EL0, %0" :: "r"(1ULL << 31));
+        __asm__ volatile("isb");
+    }
+
+    uint32_t boot_arm_mhz = bcm2712_measure_arm_mhz(freq);
+    if (boot_arm_mhz < 1800u || boot_arm_mhz > 3500u) boot_arm_mhz = 2400u;
+    uint32_t throt_thresh_mhz = boot_arm_mhz - 200u;
+    uint32_t throt_state = BCM2712_THROTTLE_NONE;
+    uint32_t prev_led_state = BCM2712_THROTTLE_NONE;
+    uint32_t led_phase = 0u;
+    bcm2712_act_led_set(false); /* Idle OFF until SD activity or throttling */
+
+    kprintf("[HKEEP] Pi 5 Gentle WFE IPL+KBRESET+FAN+THROT Housekeeper active on CPU 2 (CNTFRQ=%u kHz, ARM=%u MHz)\n",
+            (uint32_t)(freq / 1000ULL), boot_arm_mhz);
 
     /* Configure timer event stream (~844 kHz = 1.185 us period, bit 6) so RP1 DMAC CH2 is 100% uncontended */
     __asm__ volatile("msr CNTKCTL_EL1, %0" :: "r"(3ULL | (1ULL << 2) | (3ULL << 8) | (6ULL << 4)));
@@ -1464,7 +1595,7 @@ void ps_housekeeper(void) {
 #if PI5_PCM
         pi5PcmService();
 #endif
-        /* Thermal fan control runs unconditionally every 2 s (even during WHDLoad / Guru / Reset) */
+        /* Thermal fan control (2 s), zero-mailbox throttle monitor (500 ms) & ACT LED blink (50 ms) */
         {
             uint64_t now = bcm2712_cntpct();
             if (!tach_wait && now - last_tach >= tach_period) {
@@ -1482,8 +1613,48 @@ void ps_housekeeper(void) {
 #if PPC_BOARD
                 ppcDiagnosticPoll(now, freq);
                 pi5_fault_poll();
-                { extern void pi5_monitor_service(void); pi5_monitor_service(); }
+                pi5_monitor_service();
 #endif
+            }
+            if ((now - last_throt_tick) >= throt_period) {
+                last_throt_tick = now;
+                uint32_t cur_mhz = bcm2712_measure_arm_mhz(freq);
+                uint32_t temp_mc = bcm2712_fan_read_temp_mc();
+                uint32_t new_state = BCM2712_THROTTLE_NONE;
+                if (temp_mc >= 80000u || (cur_mhz > 0u && cur_mhz < throt_thresh_mhz && temp_mc >= 78000u)) {
+                    new_state = BCM2712_THROTTLE_THERMAL;
+                } else if (cur_mhz > 0u && cur_mhz < throt_thresh_mhz) {
+                    new_state = BCM2712_THROTTLE_UNDERVOLT;
+                }
+
+                volatile bcm2712_fan_ctrl_t *c = (volatile bcm2712_fan_ctrl_t *)(uintptr_t)BCM2712_FAN_CTRL_VA;
+                if (g_fan_ready && c->magic == BCM2712_FAN_MAGIC) {
+                    c->arm_mhz = cur_mhz;
+                    if (c->led_test_mode == BCM2712_THROTTLE_UNDERVOLT ||
+                        c->led_test_mode == BCM2712_THROTTLE_THERMAL) {
+                        new_state = c->led_test_mode;
+                    }
+                    c->throttle_state = new_state;
+                }
+                throt_state = new_state;
+            }
+            if ((now - last_led_tick) >= led_period) {
+                last_led_tick = now;
+                if (throt_state == BCM2712_THROTTLE_UNDERVOLT) {
+                    /* Fast 10 Hz strobe (50 ms ON / 50 ms OFF) */
+                    bcm2712_act_led_set((led_phase & 1u) == 0u);
+                    led_phase++;
+                } else if (throt_state == BCM2712_THROTTLE_THERMAL) {
+                    /* Double-blink every 1.0 s (20 x 50 ms steps: ON at 0..1 and 4..5) */
+                    uint32_t p = led_phase % 20u;
+                    bcm2712_act_led_set(p < 2u || (p >= 4u && p < 6u));
+                    led_phase++;
+                } else if (prev_led_state != BCM2712_THROTTLE_NONE) {
+                    /* Returning to normal: leave ACT LED OFF so brcm-emmc owns it cleanly */
+                    bcm2712_act_led_set(false);
+                    led_phase = 0u;
+                }
+                prev_led_state = throt_state;
             }
         }
 
@@ -1514,9 +1685,7 @@ void ps_housekeeper(void) {
             if (globals.blizzard_ppc) {
                 if (pi5_reset_released(&kbrst_lo_cnt, !(rio & SPLIT_MASK_KBRESET_N), g_ignore_kbreset)) {
                     extern volatile uint8_t bppc_amiga_reset;
-#if PI5_PAULA
                     pi5PaulaReset();
-#endif
                     amigaInputReset(&amiga_input);
                     bppc_amiga_reset = 1;
                     __m68k_state->INTF.RESET = 1;

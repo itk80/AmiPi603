@@ -180,7 +180,19 @@ static inline void put(int word, uint32_t value) { bppc_page[word] = LE32(value)
 #if PPC_ENGINE_OWN
 void ppc_own_kick(void);        /* the engine of src/ppc chains its blocks: an event has to reach its event word */
 #else
-static inline void ppc_own_kick(void) { }
+/*
+    INT.BOARD of the PPC, once it runs. Set after the event is published: translated code looks at INT64 at the end of
+    each unit and in each turn of a loop, and the main loop then at the events. An event is not lost, the flag is
+    cleared before the control words are read.
+*/
+volatile uint8_t *ppc_board_event;
+static inline void ppc_own_kick(void)
+{
+    volatile uint8_t *flag = __atomic_load_n(&ppc_board_event, __ATOMIC_ACQUIRE);
+
+    if (flag)
+        __atomic_store_n(flag, 1, __ATOMIC_RELEASE);
+}
 #endif
 
 static void event(void)

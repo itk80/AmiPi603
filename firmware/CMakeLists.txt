@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.14.0)
-project(Emu68 VERSION 1.1.0)
-set(PROJECT_VERSION 1.1.0-beta.2)
+project(Emu68 VERSION 26.0)
+set(PROJECT_VERSION 26.0)
 
 option(ENABLE_DISASM "Enable disassembler" OFF)
 option(PPC_USB "Enable experimental Pi 4 USB block device (guest path unverified)" OFF)
@@ -118,6 +118,7 @@ set(BASE_FILES
     src/findtoken.c
     src/cache.c
     src/globals.c
+    src/address_space.c
 )
 
 set(EMU68_FILES
@@ -219,6 +220,9 @@ set(OVERLAY_FILES
     src/overlays/swap_df0.dts
     src/overlays/logger.dts
     src/overlays/cma.dts
+    src/overlays/pcie.dts
+    src/overlays/vc5-hdmi.dts
+    src/overlays/ppc.dts
 )
 
 build_devicetree(OVERLAY_FILES)
@@ -263,13 +267,13 @@ set_source_files_properties(src/PPC_Translator.cpp PROPERTIES COMPILE_FLAGS
      -ffixed-x27 -ffixed-x28 -ffixed-x29" ${CONTEXT_RESERVE_FLAGS})
 
 set_source_files_properties(src/PPC_ExecutionLoop.cpp PROPERTIES COMPILE_FLAGS 
-    "-ffixed-x12 -ffixed-x18  \
+    "-ffixed-x12 -ffixed-x13 -ffixed-x14 -ffixed-x15 -ffixed-x16 -ffixed-x17 -ffixed-x18 \
      -ffixed-x19 -ffixed-x20 -ffixed-x21 -ffixed-x22 -ffixed-x23 -ffixed-x24 -ffixed-x25 -ffixed-x26 \
      -ffixed-x27 -ffixed-x28 -ffixed-x29" ${CONTEXT_RESERVE_FLAGS})
 
 
 set_source_files_properties(src/LRUCache.cpp PROPERTIES COMPILE_FLAGS 
-    "-ffixed-x12 -ffixed-x18  \
+    "-ffixed-x12 -ffixed-x13 -ffixed-x14 -ffixed-x15 -ffixed-x16 -ffixed-x17 -ffixed-x18 \
      -ffixed-x19 -ffixed-x20 -ffixed-x21 -ffixed-x22 -ffixed-x23 -ffixed-x24 -ffixed-x25 -ffixed-x26 \
      -ffixed-x27 -ffixed-x28 -ffixed-x29" ${CONTEXT_RESERVE_FLAGS})
 
@@ -343,12 +347,15 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
             if(${VARIANT} STREQUAL "pistorm")
                 bin_to_header(${CMAKE_SOURCE_DIR}/firmware/pistorm/firmware_ps16.bin.gz)
                 bin_to_header(${CMAKE_SOURCE_DIR}/firmware/pistorm/firmware_ps32.bin.gz)
-                install(DIRECTORY ${CMAKE_SOURCE_DIR}/firmware/pistorm DESTINATION firmware/)
+                bin_to_header(${CMAKE_SOURCE_DIR}/firmware/pistorm/firmware_ps32_stealth.bin.gz)
+                install(DIRECTORY ${CMAKE_SOURCE_DIR}/firmware/pistorm DESTINATION firmware/
+                    PATTERN "firmware_ps32_bcm2712*" EXCLUDE)
             else()
                 install(DIRECTORY ${CMAKE_SOURCE_DIR}/firmware/pistorm-classic DESTINATION firmware/)
             endif()
+            set(KERNEL_NAME Emu68-${VARIANT}.gz)
             configure_file(scripts/config_pistorm.txt scripts/config.txt @ONLY)
-            install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION . RENAME Emu68-${VARIANT}.gz)
+            install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION . RENAME ${KERNEL_NAME})
             install(FILES ${CMAKE_BINARY_DIR}/scripts/config.txt DESTINATION .)
             install(FILES ${CMAKE_SOURCE_DIR}/documentation/overlays.md DESTINATION overlays/)
         else()
@@ -358,7 +365,9 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
         add_compile_definitions(RASPI)
     elseif(${TARGET} STREQUAL "bcm2712")
         list(APPEND TARGET_FILES
+            src/bcm2712/start_bcm2712.c
             src/bcm2712/support_bcm2712.c
+            src/bcm2712/bcm2712_hdmi.c
             src/bcm2712/ppc_ethernet.c
             src/bcm2712/ppc_usb_probe.c
             src/bcm2712/ppc_usb.c
@@ -554,6 +563,10 @@ add_executable(Emu68.elf
     ${EMU68_FILES}
 )
 
+if(${TARGET} STREQUAL "bcm2712" AND ${VARIANT} STREQUAL "pistorm")
+    add_dependencies(Emu68.elf firmware_ps32_bcm2712.bin.gz_header)
+endif()
+
 # Disable exceptions and RTTI for all C++ files
 target_compile_options(Emu68.elf
   PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti -fno-exceptions>
@@ -571,7 +584,7 @@ if(${TARGET} STREQUAL "bcm2712" AND ${VARIANT} STREQUAL "pistorm")
 endif()
 # The PiStorm FPGA images are included by start.c; build their headers first (the ppc_rom step used to order this)
 if(${TARGET} STREQUAL "raspi64" AND ${VARIANT} STREQUAL "pistorm")
-    add_dependencies(Emu68.elf firmware_ps16.bin.gz_header firmware_ps32.bin.gz_header)
+    add_dependencies(Emu68.elf firmware_ps16.bin.gz_header firmware_ps32.bin.gz_header firmware_ps32_stealth.bin.gz_header)
 endif()
 
 add_subdirectory(external)

@@ -36,7 +36,7 @@ uint8_t *q_buffer;
 volatile uint64_t q_head;
 volatile uint64_t q_tail;
 spinlock_t q_lock;
-#define Q_SIZE (16*1024*1024)
+#define Q_SIZE (2*1024*1024)
 
 void q_push(uint8_t data)
 {
@@ -89,6 +89,9 @@ void putByte(void *io_base, char chr)
     (void)io_base;
     RCLogPut(chr);
 
+    if (chr == 0)
+        return;
+
     if (redirect)
     {
         if (chr == '\n')
@@ -140,6 +143,9 @@ void RCLogPut(char c);
 
 static inline void putByte(void *io_base, char chr)
 {
+    if (chr == 0)
+        return;
+
     RCLogPut(chr);
     if (serial_up)
     {

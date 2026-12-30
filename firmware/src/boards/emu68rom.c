@@ -27,6 +27,7 @@ __attribute__((aligned(4096)))
 #include "./mailbox.resource.h"
 #include "./powerpc.library.h"
 #include "./gic400.library.h"
+#include "./arm-intc.library.h"
 #include "./cma.resource.h"
 #ifdef BCM2712
 #include "bcm2712_rp1.h"
@@ -58,6 +59,7 @@ static struct {
 #endif
     { powerpc_library, sizeof(powerpc_library), 0 },
     { gic400_library, sizeof(gic400_library), 0 },
+    { arm_intc_library, sizeof(arm_intc_library), 0 },
 #ifndef BCM2712
     { cma_resource, sizeof(cma_resource), 0 },
 #endif
@@ -247,7 +249,7 @@ static void map(struct ExpansionBoard *board)
     uint32_t total_length = 0;
     void *rom_modules = 0;
     void *virt_base = (void*)((uintptr_t)board->map_base + 0x1000);
-    
+
     build_fdt();
 
     kprintf("[BOARD] Mapping ZIII Emu68 ROM board at address %08x\n", board->map_base);
@@ -291,6 +293,11 @@ static void map(struct ExpansionBoard *board)
     }
 
     mmu_map(mmu_virt2phys((uintptr_t)rom_modules), board->map_base + 0x1000, total_length, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
+
+    /* Put total length into ROM so that the scanner know when to stop */
+    *((uint32_t *)rom_modules) = total_length;
+    rom_modules = (void*)((uintptr_t)rom_modules + 4);
+    virt_base = (void*)((uintptr_t)virt_base + 4);
 
     for (int i=0; roms[i].rom_base; i++)
     {

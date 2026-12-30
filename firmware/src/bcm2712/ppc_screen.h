@@ -42,7 +42,7 @@ static inline uint32_t pi5_fb_layout(struct Pi5Screen *s, const uint32_t *r)
     /* The BPPC configuration leaves this low window unused. Avoid the
        bootloader, ROM aliases, DMA/SWD, fan, and the 1 GiB mapping limit. */
     if (pa < 0x30000000u || r[6] > 0x40000000u - pa ||
-        (pa < 0x3e200000u && pa + r[6] > 0x3e000000u) ||
+        (pa < 0x3d200000u && pa + r[6] > 0x3d000000u) ||
         pitch * height > r[6]) return 0;
     s->width = width;
     s->height = height;
