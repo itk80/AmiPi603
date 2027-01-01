@@ -7,6 +7,8 @@
 
 # AmiPi603
 
+> **Future development** — New features will be added to [AmiPi Direct](https://github.com/itk80/AmiPiDirect).
+
 AmiPi603 runs AmigaOS 4.1 Final Edition (Classic) on an Amiga 1200 with a PiStorm32-lite and a Raspberry Pi 4 (or Compute Module 4), from 0.3.0 a Raspberry Pi 5 or, from 0.4.0, a Compute Module 5. Its Emu68-based firmware emulates a Blizzard PPC accelerator with a PowerPC 603e in system mode, including an MMU, and supplies native OS4 graphics, storage and network drivers. This is a separate project from Emu68.
 
 AmiPi603 is built on the work of others: [Emu68](https://github.com/michalsc/Emu68) by Michal Schulz, the 68k JIT and firmware this project extends, and the [PiStorm](https://github.com/captain-amygdala/pistorm) by Claude Schwarz, the adapter that puts a Raspberry Pi in the Amiga's CPU socket, here in its [PiStorm32-lite](https://github.com/PiStorm/pistorm32-lite-hardware) form for the Amiga 1200.
