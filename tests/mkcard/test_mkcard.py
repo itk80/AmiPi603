@@ -92,13 +92,17 @@ class CardTests(unittest.TestCase):
     def test_one_card_for_pi4_and_pi5(self):
         self.check_complete_image(0, pi5=True)
 
+    def test_ffs_image(self):
+        self.check_complete_image(16, ffs_volumes=True)
+
     def test_wifi_from_wizard(self):
         self.check_complete_image(0, wifi=('Home Net', 'secret-pass'))
 
     def test_legacy_artifacts_without_usb(self):
         self.check_complete_image(0, with_usb=False)
 
-    def check_complete_image(self, install_mb, with_updates=False, with_usb=True, wifi=None, pi5=False):
+    def check_complete_image(self, install_mb, with_updates=False, with_usb=True, wifi=None, pi5=False,
+                             ffs_volumes=False):
         from pyfatfs.PyFatFS import PyFatFS
         from amitools.tools import xdftool
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,6 +124,11 @@ class CardTests(unittest.TestCase):
             if pi5:
                 (artifacts / m.PI5_KERNEL).write_bytes(b'synthetic Pi 5 kernel')
             (tmp / 'kick.rom').write_bytes(bytes(512 * 1024))
+            from test_updates import archive
+            handler = b'\x00\x00\x03\xf3$VER: Professional-File-System-III 19.2 PFS3AIO-VERSION (fixture)\0' + bytes(700)
+            if not ffs_volumes:
+                archive(boot / m.firmware_fetch.HANDLER_ARCHIVE, {'pfs3aio': handler})
+            long_name = 'Prefs/A preferences file with a name longer than thirty one characters.prefs'
             pins = copy.deepcopy(m.firmware_fetch.PINS)
             fixtures = {}
             for group, entries in pins.items():
@@ -142,7 +151,8 @@ class CardTests(unittest.TestCase):
                      'System/Prefs/Internet.info': bytes(icon),
                      # Names Windows forbids must survive into the Amiga image unchanged.
                      'System/Prefs/Env-Archive/MUI/<<Global>>.prefs': b'synthetic MUI prefs',
-                     'System/Odd|Dir/a?b*"c%41': b'nested escaped names'}
+                     'System/Odd|Dir/a?b*"c%41': b'nested escaped names',
+                     'System/' + long_name: b'synthetic long name'}
             from test_install import disc_extras
             files.update(disc_extras())
             if with_updates:
@@ -151,8 +161,10 @@ class CardTests(unittest.TestCase):
             image = tmp / 'card.img'
             args = ['--iso', str(tmp / 'fixture.iso'), '--kickstart', str(tmp / 'kick.rom'), '--artifacts', str(artifacts),
                     '--firmware-dir', str(boot), '--offline', '--output', str(image), ('--system-mb' if with_updates else '--live-mb'), '32', '--install-mb', str(install_mb)]
+            if ffs_volumes:
+                args.append('--ffs')
             if with_updates:
-                from test_updates import archive, package_files
+                from test_updates import package_files
                 identities = {}
                 for number in (1, 2, 3):
                     update = tmp / f'update{number}.lha'
@@ -231,23 +243,34 @@ class CardTests(unittest.TestCase):
             self.assertEqual(order, list(range(len(order))))
             self.assertEqual(blocks[1][:4], b'PART')
             self.assertEqual(blocks[2 if not install_mb else 3][:4], b'FSHD')
+            dos_type = 0x444f5307 if ffs_volumes else 0x50465303
             raw = hdf.read_bytes()
             self.assertEqual(raw[:4], b'RDSK')
             self.assertEqual(sum(struct.unpack('>128I', raw[:512])) & 0xffffffff, 0)
-            fs_header = struct.unpack_from('>I', raw, 32)[0]
-            fs_block = raw[fs_header * 512:(fs_header + 1) * 512]
-            self.assertEqual(fs_block[:4], b'FSHD')
-            self.assertEqual(struct.unpack_from('>I', fs_block, 32)[0], 0x444f5307)
-            segment = struct.unpack_from('>I', fs_block, 72)[0]
-            payload = b''
-            while segment != 0xffffffff:
-                block = raw[segment * 512:(segment + 1) * 512]
-                self.assertEqual(block[:4], b'LSEG')
-                words = struct.unpack_from('>I', block, 4)[0]
-                payload += block[20:words * 4]
-                segment = struct.unpack_from('>I', block, 16)[0]
+            systems = {}    # DOS type: (version, payload) of each FileSysHeader
+            header = struct.unpack_from('>I', raw, 32)[0]
+            while header != 0xffffffff:
+                fs_block = raw[header * 512:(header + 1) * 512]
+                self.assertEqual(fs_block[:4], b'FSHD')
+                segment = struct.unpack_from('>I', fs_block, 72)[0]
+                payload = b''
+                while segment != 0xffffffff:
+                    block = raw[segment * 512:(segment + 1) * 512]
+                    self.assertEqual(block[:4], b'LSEG')
+                    words = struct.unpack_from('>I', block, 4)[0]
+                    payload += block[20:words * 4]
+                    segment = struct.unpack_from('>I', block, 16)[0]
+                kind, version = struct.unpack_from('>II', fs_block, 32)
+                systems[kind] = (version, payload)
+                header = struct.unpack_from('>I', fs_block, 16)[0]
             original = files['System/L/FastFileSystem']
-            self.assertEqual(payload[:len(original)], original)
+            self.assertEqual(systems[0x444f5307][1][:len(original)], original)
+            if ffs_volumes:
+                self.assertEqual(set(systems), {0x444f5307})
+            else:
+                self.assertEqual(set(systems), {0x444f5307, 0x50465303})
+                self.assertEqual(systems[0x50465303][0], 19 << 16 | 2)
+                self.assertEqual(systems[0x50465303][1][:len(handler)], handler)
             # Follow linked partition blocks and verify DOS7, boot priority and non-overlap.
             part = struct.unpack_from('>I', raw, 28)[0]
             parts = []
@@ -257,7 +280,9 @@ class CardTests(unittest.TestCase):
                 self.assertEqual(sum(struct.unpack('>128I', block)) & 0xffffffff, 0)
                 name = block[37:37 + block[36]].decode()
                 env = struct.unpack_from('>20I', block, 128)
-                self.assertEqual(env[16], 0x444f5307)
+                self.assertEqual(env[16], dos_type)
+                # block size in longs, buffers, MaxTransfer and Mask
+                self.assertEqual((env[1], env[11], env[13], env[14]), (128, 600, 0xFFFFFF, 0x7FFFFFFE))
                 if name == 'DH0':
                     self.assertTrue(struct.unpack_from('>I', block, 20)[0] & 1)
                 parts.append((name, env[9], env[10], env[15]))
@@ -291,12 +316,30 @@ class CardTests(unittest.TestCase):
                     ('Kickstart/KickLayout-A1200', b'MODULE Kickstart/A1200/scsi.device_ppc.kmod\nMODULE Kickstart/amigappc-sd.device\n' + updated_layout + (b'MODULE Kickstart/amigappc-usb.device\n' if with_usb else b'')),
                     ('Kickstart/diskboot.config', b'example.device 1 1\namigappc-sd.device 9 1\n'),
                     ('Prefs/Env-Archive/MUI/<<Global>>.prefs', b'synthetic MUI prefs'),
-                    ('Odd|Dir/a?b*"c%41', b'nested escaped names')]:
+                    ('Odd|Dir/a?b*"c%41', b'nested escaped names'), (long_name, b'synthetic long name')]:
                 extracted = tmp / 'readback'
                 with contextlib.redirect_stdout(io.StringIO()):
                     result = xdftool.main([str(hdf), 'open', 'part=DH0', '+', 'read', relative, str(extracted)])
                 self.assertEqual(result, 0)
                 self.assertEqual(extracted.read_bytes(), expected)
+                extracted.unlink()
+            from amitools.fs.VolumeFactory import open_volume
+            from amitools.fs.blkdev.BlkDevFactory import BlkDevFactory
+            for part, name in [('DH0', 'System')] + ([('DH1', 'Work')] if install_mb else []):
+                blkdev = BlkDevFactory().open(str(hdf), read_only=True, options={'part': part})
+                volume = open_volume(blkdev)
+                self.assertEqual(volume.get_volume_name().get_unicode(), name)
+                self.assertEqual(getattr(volume, 'is_pfs3', False), not ffs_volumes)
+                volume.close(); blkdev.close()
+                if not ffs_volumes:
+                    with contextlib.redirect_stdout(io.StringIO()) as checked:
+                        self.assertIn(xdftool.main([str(hdf), 'open', 'part=' + part, '+', 'fsck']), (0, None),
+                                      checked.getvalue())
+            if not ffs_volumes:
+                extracted = tmp / 'readback'
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(xdftool.main([str(hdf), 'open', 'part=DH0', '+', 'read', 'L/pfs3aio', str(extracted)]), 0)
+                self.assertEqual(extracted.read_bytes(), handler)
                 extracted.unlink()
             if with_usb:    # the script bit lets Workbench start the script from its icon
                 listing = io.StringIO()

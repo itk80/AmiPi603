@@ -351,20 +351,50 @@ def fat_image(path, source):
                 raise ValueError('FAT readback mismatch')
 
 
-def amiga_image(path, tree, ffs, live, install_mb):
+# Both partitions, in decimal: rdbtool reads these values with int()
+PARTITION_ENV = ['num_buffer=600', 'max_transfer=%d' % 0xFFFFFF, 'mask=%d' % 0x7FFFFFFE]
+NAME_SIZE = 107     # PFS3: names of up to 106 characters (amitools formats with 31 unless told)
+
+
+def format_volume(path, part, name, pfs):
+    from amitools.tools import xdftool
+    if not pfs:     # FFS
+        result = xdftool.main([str(path), 'open', 'part=' + part, '+', 'format', name, 'DOS7'])
+        if result not in (0, None):
+            raise ValueError('amitools returned ' + str(result))
+        return
+    from amitools.fs.FSString import FSString
+    from amitools.fs.blkdev.BlkDevFactory import BlkDevFactory
+    from amitools.fs.pfs3.PFS3Volume import PFS3Volume
+    blkdev = BlkDevFactory().open(str(path), options={'part': part})
+    try:
+        volume = PFS3Volume(blkdev)
+        volume.create(FSString(name), fnsize=NAME_SIZE)
+        volume.close()
+    finally:
+        blkdev.close()
+
+
+def amiga_image(path, tree, ffs, live, install_mb, pfs=None):
+    """pfs: (handler file, its version) for PFS3 volumes, None for FFS volumes."""
     from amitools.tools import rdbtool, xdftool
     def run(function, args):
         result = function([str(path)] + args)
         if result not in (0, None):
             raise ValueError('amitools returned ' + str(result))
-    commands = ['create', f'chs={(live + install_mb) * 4},16,32', '+', 'init', 'rdb_cyls=8', '+',
-                'fsadd', str(ffs), 'dostype=DOS7', 'version=53.2', '+', 'add',
-                f'size={live - 2}MiB' if install_mb else 'size=100%', 'name=DH0', 'dostype=DOS7', 'bootable=true', 'pri=5']
+    dostype = 'PFS3' if pfs else 'DOS7'
+    commands = ['create', f'chs={(live + install_mb) * 4},16,32', '+', 'init', 'rdb_cyls=8']
+    if pfs:
+        commands += ['+', 'fsadd', str(pfs[0]), 'dostype=PFS3', 'version=' + pfs[1]]
+    # FastFileSystem stays in the RDB with PFS3 too: a DOS7 partition added to this disk later mounts and boots
+    commands += ['+', 'fsadd', str(ffs), 'dostype=DOS7', 'version=53.2', '+', 'add',
+                 f'size={live - 2}MiB' if install_mb else 'size=100%', 'name=DH0', 'dostype=' + dostype,
+                 'bootable=true', 'pri=5'] + PARTITION_ENV
     if install_mb:
-        commands += ['+', 'add', f'size={install_mb}MiB', 'name=DH1', 'dostype=DOS7']
+        commands += ['+', 'add', f'size={install_mb}MiB', 'name=DH1', 'dostype=' + dostype] + PARTITION_ENV
     run(rdbtool.main, commands)
     rdb_order.reorder(path)
-    run(xdftool.main, ['open', 'part=DH0', '+', 'format', os4_install.VOLUME_NAME, 'DOS7'])
+    format_volume(path, 'DH0', os4_install.VOLUME_NAME, pfs)
     for p in sorted(tree.iterdir()):
         run(xdftool.main, ['open', 'part=DH0', '+', 'write', str(p)])
     # Workbench starts a script from its icon only with the script bit set (0x40; read, write, execute, delete stay allowed)
@@ -380,7 +410,7 @@ def amiga_image(path, tree, ffs, live, install_mb):
     if escaped:
         run(xdftool.main, renames)
     if install_mb:
-        run(xdftool.main, ['open', 'part=DH1', '+', 'format', 'Work', 'DOS7'])
+        format_volume(path, 'DH1', 'Work', pfs)
 
 
 def build(args):
@@ -404,9 +434,15 @@ def build(args):
         system = os4_install.prepare(tree, tmp / 'system')
         os4_updates.apply_updates(system, getattr(args, 'update', []))
         ffs = install(system, args.artifacts, tree)
+        pfs = None
+        if not args.ffs:
+            data, version = firmware_fetch.handler(cache, offline=args.offline)
+            (tmp / 'pfs3aio').write_bytes(data)
+            (directory(system, 'L') / 'pfs3aio').write_bytes(data)    # for Media Toolbox, to format further disks
+            pfs = tmp / 'pfs3aio', version
         boot_tree(args, boot, files)
         fat_image(tmp / 'boot.fat', boot)
-        amiga_image(tmp / 'amiga.hdf', system, ffs, args.system_mb, args.install_mb)
+        amiga_image(tmp / 'amiga.hdf', system, ffs, args.system_mb, args.install_mb, pfs)
         sectors = (tmp / 'amiga.hdf').stat().st_size // 512
         mbr = bytearray(512)
         for offset, kind, start, count in ((446, 0x0c, BOOT_START, BOOT_SECTORS), (462, 0x76, AMIGA_START, sectors)):
@@ -458,6 +494,8 @@ def main(argv=None, wifi=None):
     parser.add_argument('--install-mb', type=int, default=0, help='optional empty DH1, in MiB')
     parser.add_argument('--network', choices=('ethernet', 'wifi'), default='ethernet')
     parser.add_argument('--console', action='store_true')
+    parser.add_argument('--ffs', action='store_true',
+                        help='FFS (DOS\\7) partitions instead of PFS3, as cards of 0.4.1 and earlier')
     args = parser.parse_args(argv)
     args.update = [host_path(path) for path in args.update]
     for name in ('iso', 'kickstart', 'artifacts', 'firmware_dir', 'output'):

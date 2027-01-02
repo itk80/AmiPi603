@@ -102,6 +102,16 @@ Provenance and distribution decisions
   software and modified third-party binaries are excluded. The optional driver
   interface-table checks do not ship their private input or require it to run.
 
+PFS3 file system handler (pfs3aio)
+  Professional File System III, all-in-one version, built by Toni Wilen.
+  Source: https://github.com/tonioni/pfs3aio. BSD licence with advertising
+  clause, full text in licenses/pfs3aio-BSD.txt. This product includes
+  software developed by Michiel Pelt.
+  Not in the source tree. The card builder takes the latest binary from
+  https://aminet.net/package/disk/misc/pfs3aio and puts it unchanged into the
+  card image (RDB and L:pfs3aio). The Card Maker application carries the copy
+  of the day it was built, with the licence file.
+
 Python dependencies
   The card builder imports separately installed amitools and pyfatfs. They are
   not vendored or relicensed by this project. Preserve their package notices if

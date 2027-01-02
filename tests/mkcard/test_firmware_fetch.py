@@ -10,6 +10,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/mkcard'))
 import firmware_fetch as f
+from test_updates import archive
+
+HANDLER = b'\x00\x00\x03\xf3' + b'$VER: Professional-File-System-III 19.2 PFS3AIO-VERSION (fixture)\0'
 
 DATA = b'synthetic firmware'
 PIN = {'repository': 'fixture/project', 'revision': 'a' * 40, 'path': 'boot/file.bin',
@@ -44,6 +47,28 @@ class FetchTests(unittest.TestCase):
             with patch.object(f.urllib.request, 'urlopen', return_value=Response(DATA, 'https://example.com/x')):
                 with self.assertRaises(ValueError): f.download(PIN, target)
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_latest_handler_and_offline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, cache = Path(tmp, 'source.lha'), Path(tmp, 'cache')
+            archive(source, {'pfs3aio': HANDLER, 'pfs3aio-custom': b'other build'})
+            data = source.read_bytes()
+            with self.assertRaises(ValueError): f.handler(cache, offline=True)
+            for round_ in (1, 2):   # every online run downloads again, a cached archive does not stop it
+                with patch.object(f.urllib.request, 'urlopen', return_value=Response(data, f.HANDLER_URL)) as request:
+                    self.assertEqual(f.handler(cache), (HANDLER, '19.2'))
+                    self.assertEqual(request.call_count, 1)
+            with patch.object(f.urllib.request, 'urlopen', side_effect=AssertionError('unexpected network')):
+                self.assertEqual(f.handler(cache, offline=True), (HANDLER, '19.2'))
+            bad = Path(tmp, 'bad.lha')
+            archive(bad, {'pfs3aio': b'not an Amiga executable'})
+            for response in (Response(bad.read_bytes(), f.HANDLER_URL), Response(b'<html>', f.HANDLER_URL),
+                             Response(data, 'https://example.com/pfs3aio.lha'),
+                             Response(data, 'http://aminet.net/disk/misc/pfs3aio.lha')):
+                with patch.object(f.urllib.request, 'urlopen', return_value=response):
+                    with self.assertRaises(ValueError): f.handler(cache)
+            self.assertEqual((cache / f.HANDLER_ARCHIVE).read_bytes(), data)   # the good one stays
+            self.assertEqual([p.name for p in cache.iterdir()], [f.HANDLER_ARCHIVE])
 
     def test_real_pins_are_complete(self):
         for group in ('boot', 'wifi'):

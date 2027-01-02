@@ -24,7 +24,7 @@ The command-line builder below gives the same card and every option.
 - Optional official Hyperion Final Edition Update 1, Update 2 53.14 and Update 3 53.34 LHA archives you own. These are not included or downloaded by AmiPi603.
 - Your 512 KiB Kickstart 3.x dump. The tested board used Kickstart 3.1.
 - The unpacked release folder (`AmiPi603-0.4.1-pal` or `AmiPi603-0.4.1-ntsc` from the release zip), passed as `--artifacts`. It must directly contain `AmiPi603.img`, `minirom.bin`, `emu68.dtbo`, `AmigaPPCRTG.card`, `W3D_AmigaPPC.library`, `amigappc-sd.device`, `amigappc-net.device` and `wifistatus`. Windows "Extract All" can create a nested `AmiPi603-0.4.1-pal\AmiPi603-0.4.1-pal` folder: use the inner one. `missing release artifact: amigappc-sd.device` means `--artifacts` points to the wrong folder.
-- Internet access for the pinned official Raspberry Pi boot and Cypress Wi-Fi files (about 3.3 MB), or an offline folder prepared as below. These files are not redistributed by AmiPi603; the builder fetches them on your machine.
+- Internet access for the pinned official Raspberry Pi boot and Cypress Wi-Fi files (about 3.3 MB) and the PFS3 handler `pfs3aio` from Aminet (76 KB), or an offline folder prepared as below. The Raspberry Pi and Cypress files are not redistributed by AmiPi603; the builder fetches them on your machine.
 
 ## Windows
 
@@ -83,11 +83,23 @@ On a machine with Internet access, fill a folder once:
 py -3.12 tools/mkcard/firmware_fetch.py --cache-dir firmware-cache
 ```
 
-Copy the folder to the offline machine and add `--firmware-dir firmware-cache --offline` to the card command. Each file in the folder is used only if its SHA-256 matches the pin. Without `--offline`, `--firmware-dir` works as a reusable cache that is filled on the first run. See [FIRMWARE.md](FIRMWARE.md) for the pins.
+Copy the folder to the offline machine and add `--firmware-dir firmware-cache --offline` to the card command. Each pinned file in the folder is used only if its SHA-256 matches the pin. Without `--offline`, `--firmware-dir` works as a reusable cache that is filled on the first run.
+
+`pfs3aio` is not pinned: every run without `--offline` downloads the latest one from Aminet over https, and the builder prints its version and SHA-256. It checks that the archive is intact and holds a PFS3 handler, not who built it. With `--offline` it uses the copy in the folder. See [FIRMWARE.md](FIRMWARE.md) for the pins.
+
+## Cards made with 0.4.1 or earlier: large files load slowly
+
+Their partitions are FFS, which needs one disk read for every 36 KB it skips in a file. A program that opens a large file and jumps inside it (Quake II does, for every file in its `pak0.pak`) then loads for a long time. More buffers keep those blocks in memory. Add this line to `S:User-Startup`:
+
+```
+AddBuffers DH0: 3000 >NIL:
+```
+
+It helps for files up to about 110 MB and takes 1.5 MB of memory. The first jump through a file is as slow as before. Updating the card does not add the line.
 
 ## Image contents
 
-The MBR has a 126 MiB FAT32 boot partition starting at 1 MiB and a type 0x76 Amiga partition starting at 128 MiB. The Amiga area contains an RDB, ISO-supplied FastFileSystem, bootable DOS7 DH0 **System** (priority 5), and optional empty DOS7 DH1 **Work**. The official installer leaves naming to its interactive Format step; this tool chooses `System`. Eight cylinders (2 MiB) are reserved for RDB structures and the filesystem within the requested system area. RDB metadata is ordered as Media Toolbox expects: RDSK, all PART blocks, FSHD, then LSEG blocks. Reordering changes only block locations, their pointers, HighRDSKBlock and checksums; geometry, flags, partition environments and filesystem payload are retained.
+The MBR has a 126 MiB FAT32 boot partition starting at 1 MiB and a type 0x76 Amiga partition starting at 128 MiB. The Amiga area contains an RDB, the PFS3 handler `pfs3aio`, the ISO-supplied FastFileSystem, bootable PFS3 DH0 **System** (priority 5), and optional empty PFS3 DH1 **Work**. Both partitions have 600 buffers, MaxTransfer 0xFFFFFF, Mask 0x7FFFFFFE and names of up to 106 characters. `L:pfs3aio` is there for Media Toolbox, to make PFS3 partitions on further disks or to format one again. FastFileSystem stays in the RDB, so that an FFS (DOS7) partition added to the card later works too. `--ffs` makes DH0 and DH1 as FFS (DOS7) partitions without `pfs3aio`, as cards of 0.4.1 and earlier. The official installer leaves naming to its interactive Format step; this tool chooses `System`. Eight cylinders (2 MiB) are reserved for RDB structures and the filesystem within the requested system area. RDB metadata is ordered as Media Toolbox expects: RDSK, all PART blocks, FSHD blocks, then LSEG blocks. Reordering changes only block locations, their pointers, HighRDSKBlock and checksums; geometry, flags, partition environments and filesystem payload are retained.
 
 DH0 has `C/`, `Devs/`, `Libs/`, `Kickstart/`, `Prefs/`, `S/`, `Storage/`, `Utilities/`, `MUI/`, `SObjs/` and the normal OS `System/` utilities drawer at the volume root. There is no enclosing Live `System/` directory, no CD root installer or Installation-Files/Installation-Support tree, and no first-boot post-install wizard.
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
 # AmiPi603 Card Maker: a macOS app (built on this Mac) and a Windows exe (PyInstaller under Wine in Docker), each with
-# the PAL and NTSC release folders and the pinned Raspberry Pi and Wi-Fi firmware inside.
+# the PAL and NTSC release folders, the pinned Raspberry Pi and Wi-Fi firmware and the latest PFS3 handler inside.
 # Usage: tools/build/build-card-app.sh <release dir with AmiPi603-X-pal and AmiPi603-X-ntsc> <version>
 # Needs: Python 3.12 with Tk (Homebrew python-tk@3.12), rsvg-convert (Homebrew librsvg) and Docker. Output: build/card-app/out/
 set -eu
@@ -12,7 +12,8 @@ PYI=pyinstaller==6.22.3
 mkdir -p "$W/data" "$W/out"
 rsync -a --delete "$REL/AmiPi603-$VER-pal/" "$W/data/pal/"     # nothing stays from an earlier version
 rsync -a --delete "$REL/AmiPi603-$VER-ntsc/" "$W/data/ntsc/"
-python3 "$ROOT/tools/mkcard/firmware_fetch.py" --cache-dir "$W/data/firmware"     # verified against the pins
+python3 "$ROOT/tools/mkcard/firmware_fetch.py" --cache-dir "$W/data/firmware"     # pins checked; the latest pfs3aio
+cp "$ROOT/licenses/pfs3aio-BSD.txt" "$W/data/"               # its licence goes with the binary
 # Window artwork from the logo (rsvg-convert: Homebrew librsvg), the version shown in the window, the macOS icon
 A=$ROOT/tools/mkcard/assets
 mkdir -p "$W/data/assets" "$W/AppIcon.iconset"
