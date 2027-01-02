@@ -77,13 +77,20 @@ Provenance and distribution decisions
   https://aros.sourceforge.io/license.html
   File digests and byte-for-byte upstream comparisons are in docs/PROVENANCE.md.
 
-  PiStorm FPGA images: PiStorm project, MIT, Copyright (c) 2021 PiStorm developers.
-  Full licence: licenses/PiStorm-MIT.txt. Three compressed images match
-  upstream Emu68 commit 61a61f7 exactly; the Raspberry Pi 5 image
-  (firmware_ps32_bcm2712.bin.gz) and the Pi 5 SD driver for AmigaOS
+  PiStorm FPGA images from Emu68 commit 61a61f7 (three files, excluding BCM2712):
+  PiStorm project, MIT, Copyright (c) 2021 PiStorm developers.
+  See licenses/PiStorm-MIT.txt and https://github.com/captain-amygdala/pistorm
+
+PiStorm32-lite BCM2712 FPGA bitstream (Raspberry Pi 5 / CM5)
+  firmware_ps32_bcm2712.bin.gz, Copyright (c) 2025-2026 Claude Schwarz.
+  Proprietary Binary Firmware License. All rights reserved.
+  This file is excluded from MPL-2.0 and the PiStorm MIT licence.
+  See firmware/firmware/pistorm/firmware_ps32_bcm2712.LICENSE.txt.
+  Source: https://github.com/michalsc/Emu68/tree/master/firmware/pistorm
+  This bitstream and the Pi 5 SD driver for AmigaOS
   (brcm-emmc-bcm2712.device.h) match the Emu68 BCM2712 port by Claude Schwarz,
-  commit e76fe62c. SHA-256 values are in docs/PROVENANCE.md.
-  Source project: https://github.com/captain-amygdala/pistorm
+  commit e76fe62c.
+  SHA-256 values are in docs/PROVENANCE.md.
 
   Raspberry Pi boot firmware and Cypress Wi-Fi firmware are NOT redistributed
   in the AmiPi603 source or binary archives. The card builder fetches pinned

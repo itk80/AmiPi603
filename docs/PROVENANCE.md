@@ -17,6 +17,8 @@ PiStorm FPGA provenance is established by exact equality to upstream Emu68's dis
 
 ## Raspberry Pi 5
 
+The BCM2712 FPGA image is proprietary. See [Claude Schwarz’s licence](../firmware/firmware/pistorm/firmware_ps32_bcm2712.LICENSE.txt) next to the image. Licence source: [Emu68 commit 74d2650](https://github.com/michalsc/Emu68/blob/74d2650b802c514b210a97b69e1f47ddef2e333b/firmware/pistorm/firmware_ps32_bcm2712.LICENSE.txt).
+
 These files come unchanged from the Raspberry Pi 5 (BCM2712) port of Emu68 by Claude Schwarz: the Pi 5 SD driver for AmigaOS and the PiStorm32-lite FPGA image for the Pi 5 (Claude Schwarz, commit `e76fe62c`). Each was compared byte for byte with the author's repository. As with the other FPGA images, provenance is established by exact equality, not by a rebuild here.
 
 | Public file | Bytes | SHA-256 |
